@@ -2,6 +2,8 @@
 # Startup Configuration
 # ====================
 
+config-version = 2
+
 start-at-login = true
 after-login-command = []
 # after-startup-command = [
@@ -33,6 +35,8 @@ key-mapping.preset = 'qwerty'
 #   'sketchybar --trigger aerospace_workspace_change FOCUSED_WORKSPACE=$AEROSPACE_FOCUSED_WORKSPACE',
 #   # 'exec-and-forget borders active_color=0xffffffff inactive_color=0xff494d30 width=5.0'
 # ]
+
+persistent-workspaces = ['T', '1', '2', '3', 'E', 'G', 'Y']
 
 # ====================
 # Display Configuration
@@ -252,6 +256,11 @@ run = ['layout tiling', 'move-node-to-workspace 2']
 [[on-window-detected]]
 if.app-id = 'net.whatsapp.WhatsApp'
 run = ['layout tiling', 'move-node-to-workspace 2']
+
+[[on-window-detected]]
+if.app-id = 'us.zoom.xos'
+if.window-title-regex-substring = 'Zoom Meeting'
+run = ['layout floating']
 
 # Workspace 3 - General browsing & work
 [[on-window-detected]]

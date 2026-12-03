@@ -27,10 +27,10 @@ return {
         end
       end
 
-      nnoremap('<leader>cc', function() toggle_comment('n', 'linewise') end)
-      nnoremap('<leader>bc', function() toggle_comment('n', 'blockwise') end)
-      xnoremap('<leader>cc', function() toggle_comment('x', 'linewise') end)
-      xnoremap('<leader>bc', function() toggle_comment('x', 'blockwise') end)
+      nnoremap('<leader>cc', function() toggle_comment('n', 'linewise') end, { desc = 'Toggle line comment' })
+      nnoremap('<leader>bc', function() toggle_comment('n', 'blockwise') end, { desc = 'Toggle block comment' })
+      xnoremap('<leader>cc', function() toggle_comment('x', 'linewise') end, { desc = 'Toggle line comment' })
+      xnoremap('<leader>bc', function() toggle_comment('x', 'blockwise') end, { desc = 'Toggle block comment' })
     end,
   },
   {

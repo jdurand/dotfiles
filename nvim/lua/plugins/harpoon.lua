@@ -24,7 +24,7 @@ return {
       end, { desc = 'List [H]arpoon Marks' })
 
       nnoremap('<leader>ha', function() harpoon:list():append() end, { desc = '[A]dd to Harpoon Marks' })
-      nnoremap('<leader>hd', function() harpoon:list():remove() end, { desc = '[D]iscard from Harpoon Marks' })
+      nnoremap('<leader>hx', function() harpoon:list():remove() end, { desc = 'Discard Harpoon mark' })
 
       nnoremap('<leader>h1', function() harpoon:list():select(1) end, { desc = 'Goto Harpoon Mark [1]' })
       nnoremap('<leader>h2', function() harpoon:list():select(2) end, { desc = 'Goto Harpoon Mark [2]' })

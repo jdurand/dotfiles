@@ -59,7 +59,36 @@ return {
   {
     "nvim-treesitter/nvim-treesitter-textobjects",
     branch = "main",
-    lazy = true,
+    keys = {
+      {
+        '<leader>na',
+        function()
+          require('nvim-treesitter-textobjects.swap').swap_next('@parameter.inner')
+        end,
+        desc = 'Swap parameter with next',
+      },
+      {
+        '<leader>nm',
+        function()
+          require('nvim-treesitter-textobjects.swap').swap_next('@function.outer')
+        end,
+        desc = 'Swap function with next',
+      },
+      {
+        '<leader>pa',
+        function()
+          require('nvim-treesitter-textobjects.swap').swap_previous('@parameter.inner')
+        end,
+        desc = 'Swap parameter with previous',
+      },
+      {
+        '<leader>pm',
+        function()
+          require('nvim-treesitter-textobjects.swap').swap_previous('@function.outer')
+        end,
+        desc = 'Swap function with previous',
+      },
+    },
     config = function()
       require("nvim-treesitter-textobjects").setup {
         select = {
@@ -67,21 +96,6 @@ return {
         },
         swap = {},
       }
-
-      local swap = require("nvim-treesitter-textobjects.swap")
-
-      vim.keymap.set("n", "<leader>na", function()
-        swap.swap_next("@parameter.inner")
-      end, { desc = "Swap parameter with next" })
-      vim.keymap.set("n", "<leader>nm", function()
-        swap.swap_next("@function.outer")
-      end, { desc = "Swap function with next" })
-      vim.keymap.set("n", "<leader>pa", function()
-        swap.swap_previous("@parameter.inner")
-      end, { desc = "Swap parameter with previous" })
-      vim.keymap.set("n", "<leader>pm", function()
-        swap.swap_previous("@function.outer")
-      end, { desc = "Swap function with previous" })
     end,
   },
   {

@@ -540,7 +540,6 @@ return {
       })
     end,
     keys = {
-      { '<leader>a', nil, desc = 'AI/Agents' },
       { '<leader>aa', '<cmd>ClaudeCode<cr>', desc = 'claude: toggle' },
 
       -- Current external terminal setup is causing keybinding issues

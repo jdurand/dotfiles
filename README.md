@@ -38,8 +38,11 @@ theme the-matrix
 theme spong-bob
 ```
 
-Running `theme` without arguments opens an `fzf` picker when available, or
-prints the current theme otherwise. Tmux and Kitty reload immediately. Ghostty
+Running `theme` without arguments opens an `fzf` picker with a live palette
+preview when available, or prints the current theme otherwise. Arrow keys
+update the preview panel's colors without changing the active theme. Press
+Enter to apply the selection, Escape to cancel, or `Ctrl-/` to toggle the
+preview. Tmux and Kitty reload immediately. Ghostty
 reloads through its native `SIGUSR2` handler; use its configured `cmd+shift+r`
 binding as a fallback. Running Neovim instances reload over their local RPC
 sockets, with focus-based refresh as a fallback. OpenCode maps Electric Neon to

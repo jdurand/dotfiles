@@ -1,7 +1,7 @@
 #
-# Theme
+# Theme. Change all supported tools with `theme <name>`.
 #
-theme = TokyoNight Storm
+config-file = ~/.dotfiles/themes/current/ghostty.conf
 
 #
 # Font
@@ -23,7 +23,6 @@ macos-titlebar-style = hidden
 # macos-icon = holographic
 # Alternatives: official, blueprint, chalkboard, microchip, glass, holographic, paper, retro, xray, custom, custom-style
 bold-is-bright = true
-cursor-color = #5ebfcf
 background-opacity = 0.85
 background-blur = 10
 window-padding-balance = true

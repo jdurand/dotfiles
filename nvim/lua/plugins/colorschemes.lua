@@ -1,4 +1,5 @@
 local is_ssh_session = require('user.themes.is_ssh_session')
+local palette = require('user.themes.palette')
 
 return {
   {
@@ -14,36 +15,39 @@ return {
           floats = transparent and 'transparent' or 'dark',
         },
         on_colors = function(colors)
-          if is_ssh_session() then
-            colors.bg = '#0a1a0a'
-            colors.bg_dark = '#061206'
-            colors.bg_float = '#0d1f0d'
-            colors.bg_popup = '#0d1f0d'
-            colors.bg_sidebar = '#061206'
-            colors.bg_statusline = '#0d2b0d'
-            colors.bg_highlight = '#142814'
-            colors.bg_visual = '#1a3a1a'
-            colors.fg = '#b3ffb3'
-            colors.fg_dark = '#80cc80'
-            colors.fg_gutter = '#1a3a1a'
-            colors.fg_sidebar = '#80cc80'
-            colors.fg_float = '#b3ffb3'
-            colors.blue = '#00ff41'       -- matrix green (primary)
-            colors.cyan = '#00cc33'       -- dim green
-            colors.green = '#ccff00'      -- lime accent
-            colors.magenta = '#00ff41'    -- keep green
-            colors.purple = '#00cc99'     -- teal-green
-            colors.orange = '#66ff66'     -- light green
-            colors.red = '#ff3333'        -- keep red for errors
-            colors.yellow = '#ccff00'     -- lime
-            colors.teal = '#00cc99'       -- teal-green
-            colors.comment = '#2d5a2d'    -- muted green
-            colors.dark3 = '#2d5a2d'
-            colors.dark5 = '#3d6b3d'
-            colors.border = '#00ff41'
-            colors.border_highlight = '#00ff41'
-            colors.git = { add = '#00ff41', change = '#ccff00', delete = '#ff3333' }
-          end
+          local selected = palette.current().colors
+          colors.bg = selected.background
+          colors.bg_dark = selected.background_dark
+          colors.bg_float = selected.surface
+          colors.bg_popup = selected.surface
+          colors.bg_sidebar = selected.background_dark
+          colors.bg_statusline = selected.surface
+          colors.bg_highlight = selected.surface_highlight
+          colors.bg_visual = selected.surface_highlight
+          colors.fg = selected.foreground
+          colors.fg_dark = selected.muted
+          colors.fg_gutter = selected.surface_highlight
+          colors.fg_sidebar = selected.muted
+          colors.fg_float = selected.foreground
+          colors.blue = selected.primary
+          colors.cyan = selected.primary
+          colors.green = selected.success
+          colors.magenta = selected.secondary
+          colors.purple = selected.accent
+          colors.orange = selected.warning
+          colors.red = selected.error
+          colors.yellow = selected.warning
+          colors.teal = selected.primary
+          colors.comment = selected.muted
+          colors.dark3 = selected.muted
+          colors.dark5 = selected.surface_highlight
+          colors.border = selected.primary
+          colors.border_highlight = selected.primary
+          colors.git = {
+            add = selected.success,
+            change = selected.warning,
+            delete = selected.error,
+          }
         end,
         on_highlights = function(highlights, colors)
           if transparent then
@@ -61,17 +65,22 @@ return {
 
       -- Re-check SSH status on focus gain so the theme switches
       -- when attaching to the tmux session from a different context.
-      local last_ssh = is_ssh_session()
-      vim.api.nvim_create_autocmd('FocusGained', {
-        callback = function()
-          local now_ssh = is_ssh_session()
-          if now_ssh ~= last_ssh then
-            last_ssh = now_ssh
-            vim.env.DOTFILES_THEME = now_ssh and 'matrix' or nil
-            -- Re-apply colorscheme; on_colors checks is_ssh_session() dynamically
-            vim.cmd.colorscheme 'tokyonight-moon'
-          end
-        end,
+      local last_theme = palette.current().name
+      local function refresh_theme()
+        local current_theme = palette.current().name
+        if current_theme ~= last_theme then
+          last_theme = current_theme
+          vim.env.DOTFILES_THEME = current_theme
+          vim.cmd.colorscheme 'tokyonight-moon'
+        end
+      end
+
+      vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter', 'TermLeave', 'WinEnter' }, {
+        callback = refresh_theme,
+      })
+      vim.api.nvim_create_autocmd('User', {
+        pattern = 'DotfilesThemeChanged',
+        callback = refresh_theme,
       })
     end
   },

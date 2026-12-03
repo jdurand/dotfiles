@@ -31,6 +31,9 @@ fish/config.local.fish
 # Ghostty
 ghostty/config.local
 
+# Locally selected color palette
+themes/current
+
 # Tmuxinator
 tmuxinator/tmuxinator.local
 

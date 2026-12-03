@@ -34,18 +34,8 @@ _fzf_compgen_dir() {
   fd --type=d --hidden --exclude .git . "$1"
 }
 
-# fzf Electric Neon theme
-# ------------
-fg="#F7F7F7"               # Bright white for text
-bg="#0D0D0D"               # Deep black for background
-bg_highlight="#1A1A1A"     # Slightly brighter black for highlights
-purple="#FF00FF"           # Neon purple
-blue="#00FFFF"             # Neon cyan/blue
-cyan="#00FF00"             # Neon green
-yellow="#FFFF00"           # Neon yellow
-pink="#FF1493"             # Neon pink
-
-export FZF_DEFAULT_OPTS="--color=fg:${fg},bg:${bg},hl:${purple},fg+:${fg},bg+:${bg_highlight},hl+:${blue},info:${pink},prompt:${yellow},pointer:${cyan},marker:${blue},spinner:${yellow},header:${pink}"
+# Load the centrally selected palette.
+source "$HOME/.dotfiles/themes/current/fzf.zsh"
 
 # Preview files and directories using bat and eza
 # ------------

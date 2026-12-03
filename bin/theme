@@ -1,0 +1,194 @@
+#!/bin/sh
+
+set -eu
+
+themes_dir="$HOME/.dotfiles/themes"
+current_file="$themes_dir/current"
+
+usage() {
+  cat <<'EOF'
+Usage: theme [THEME]
+       theme --current
+       theme --list
+       theme --next
+
+Without a theme, opens an fzf picker or prints the current palette when fzf is
+unavailable. Available local palettes:
+EOF
+}
+
+list_themes() {
+  for palette in "$themes_dir"/*/palette.lua; do
+    basename "$(dirname "$palette")"
+  done | grep -v '^current$' | sort
+}
+
+print_current_theme() {
+  cat "$current_file/name"
+}
+
+reload_ghostty() {
+  ghostty_pid=$(pgrep -o -f '/Ghostty.app/Contents/MacOS/ghostty$') || return 1
+  [ -n "$ghostty_pid" ] || return 1
+  kill -USR2 "$ghostty_pid"
+}
+
+reload_neovim() {
+  command -v nvim >/dev/null 2>&1 || return 1
+  reloaded=0
+
+  if [ -n "${NVIM:-}" ] && [ -S "$NVIM" ]; then
+    nvim --server "$NVIM" --remote-expr \
+      "luaeval(\"dofile(vim.fn.expand('~/.dotfiles/nvim/lua/user/themes/palette.lua')).reload()\")" \
+      >/dev/null 2>&1 &
+    reloaded=1
+  fi
+
+  for socket in \
+    "${TMPDIR:-/tmp}"/nvim.*/*/* \
+    "${TMPDIR:-/tmp}"/nvim.*/* \
+    "${XDG_RUNTIME_DIR:-/tmp}"/nvim.*/*/* \
+    "${XDG_RUNTIME_DIR:-/tmp}"/nvim.*/*; do
+    [ -S "$socket" ] || continue
+    nvim --server "$socket" --remote-expr \
+      "luaeval(\"dofile(vim.fn.expand('~/.dotfiles/nvim/lua/user/themes/palette.lua')).reload()\")" \
+      >/dev/null 2>&1 &
+    reloaded=1
+  done
+
+  [ "$reloaded" -eq 1 ]
+}
+
+update_opencode() {
+  opencode_theme=$(cat "$themes_dir/$theme/opencode")
+  opencode_state_dir="$HOME/.local/state/opencode"
+  opencode_state="$opencode_state_dir/kv.json"
+  opencode_state_tmp="$opencode_state.tmp.$$"
+
+  command -v jq >/dev/null 2>&1 || return 1
+  mkdir -p "$opencode_state_dir"
+
+  if [ -f "$opencode_state" ]; then
+    jq -c --arg name "$opencode_theme" '.theme = $name' \
+      "$opencode_state" > "$opencode_state_tmp" || return 1
+  else
+    jq -nc --arg name "$opencode_theme" '{"theme": $name}' \
+      > "$opencode_state_tmp" || return 1
+  fi
+  mv "$opencode_state_tmp" "$opencode_state"
+
+  opencode_reloaded=0
+  if command -v tmux >/dev/null 2>&1; then
+    while IFS='|' read -r pane_id pane_command; do
+      [ "$pane_command" = opencode ] || continue
+      tmux send-keys -t "$pane_id" C-x t
+      sleep 0.1
+      tmux send-keys -t "$pane_id" -l "$opencode_theme"
+      sleep 0.1
+      tmux send-keys -t "$pane_id" Enter
+      opencode_reloaded=1
+    done <<EOF
+$(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}' 2>/dev/null || true)
+EOF
+  fi
+
+  [ "$opencode_reloaded" -eq 1 ]
+}
+
+case "${1:-}" in
+  '')
+    if ! command -v fzf >/dev/null 2>&1; then
+      print_current_theme
+      exit 0
+    fi
+
+    current_theme=$(print_current_theme)
+    selected_theme=$(
+      {
+        printf '%s\n' "$current_theme"
+        list_themes | grep -Fvx "$current_theme"
+      } | fzf --prompt='Theme> ' --header="Current: $current_theme"
+    ) || exit 0
+    [ -n "$selected_theme" ] || exit 0
+    set -- "$selected_theme"
+    ;;
+  -c|--current)
+    print_current_theme
+    exit 0
+    ;;
+  -h|--help)
+    usage
+    list_themes
+    exit 0
+    ;;
+  -l|--list)
+    list_themes
+    exit 0
+    ;;
+  -n|--next)
+    current_theme=$(print_current_theme)
+    next_is_selected=0
+    first_theme=
+    selected_theme=
+
+    for available_theme in $(list_themes); do
+      [ -n "$first_theme" ] || first_theme=$available_theme
+      if [ "$next_is_selected" -eq 1 ]; then
+        selected_theme=$available_theme
+        break
+      fi
+      if [ "$available_theme" = "$current_theme" ]; then
+        next_is_selected=1
+      fi
+    done
+
+    set -- "${selected_theme:-$first_theme}"
+    ;;
+esac
+
+theme=$1
+if [ ! -f "$themes_dir/$theme/palette.lua" ] || [ "$theme" = current ]; then
+  printf 'Unknown local theme: %s\n\n' "$theme" >&2
+  usage >&2
+  list_themes >&2
+  exit 1
+fi
+
+printf 'Applying %s theme...\n' "$theme"
+
+rm -f "$current_file"
+ln -s "$theme" "$current_file"
+
+if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
+  tmux source-file "$themes_dir/tmux-base.conf"
+  tmux source-file "$themes_dir/$theme/tmux.conf"
+  if [ -x "$HOME/.tmux/plugins/tmux-nova/nova.tmux" ]; then
+    "$HOME/.tmux/plugins/tmux-nova/nova.tmux" >/dev/null 2>&1
+  fi
+  tmux refresh-client -S >/dev/null 2>&1 || true
+fi
+
+if command -v kitty >/dev/null 2>&1; then
+  kitty @ --to unix:/tmp/kitty load-config >/dev/null 2>&1 || true
+fi
+
+if reload_ghostty; then
+  ghostty_status='Ghostty reloaded.'
+else
+  ghostty_status='Reload Ghostty with cmd+shift+r if needed.'
+fi
+
+if reload_neovim; then
+  neovim_status='Neovim reloaded.'
+else
+  neovim_status='Neovim will refresh when focused.'
+fi
+
+if update_opencode; then
+  opencode_status='OpenCode reloaded.'
+else
+  opencode_status='OpenCode will use it on next launch.'
+fi
+
+printf 'Theme set to %s. %s %s %s\n' \
+  "$theme" "$neovim_status" "$ghostty_status" "$opencode_status"

@@ -22,6 +22,33 @@ and branding files while leaving theme-managed directories local.
 It also configures the Apple MTP keyboard with `kanata` to send Escape
 when Caps Lock is tapped and Control when it is held.
 
+## Themes
+
+The selected local palette lives in `themes/current`. Use the theme command to
+switch tmux, Neovim, fzf, Kitty, Ghostty, and OpenCode together:
+
+```sh
+theme
+theme --list
+theme --current
+theme --next
+theme place-in-space
+theme electric-neon
+theme the-matrix
+theme spong-bob
+```
+
+Running `theme` without arguments opens an `fzf` picker when available, or
+prints the current theme otherwise. Tmux and Kitty reload immediately. Ghostty
+reloads through its native `SIGUSR2` handler; use its configured `cmd+shift+r`
+binding as a fallback. Running Neovim instances reload over their local RPC
+sockets, with focus-based refresh as a fallback. OpenCode maps Electric Neon to
+`synthwave84`, Place in Space to `github`, The Matrix to `matrix`, and Spong Bob to
+`system`; foreground tmux panes update through its command palette. New
+shells pick up the fzf colors. `matrix-nap` defaults to each palette's closest
+named `cmatrix` color. Tmux and Neovim continue to use the high-contrast Matrix
+palette over SSH regardless of the selected local palette.
+
 ### Optional Features
 
 You can pass additional options to the setup script to install optional features:

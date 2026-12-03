@@ -55,8 +55,8 @@ function __dotfiles_update_theme
   end
 
   if test $is_ssh = true
-    set -gx DOTFILES_THEME "matrix"
-    set -gx STARSHIP_CONFIG "$HOME/.dotfiles/starship/starship.matrix.toml"
+    set -gx DOTFILES_THEME "the-matrix"
+    set -gx STARSHIP_CONFIG "$HOME/.dotfiles/starship/starship.the-matrix.toml"
   else
     set -ge DOTFILES_THEME
     set -ge STARSHIP_CONFIG
@@ -140,6 +140,7 @@ enable_transience
 if type -q mise; mise activate fish | source; end
 
 # Initialize fuzzy finder
+source "$HOME/.dotfiles/themes/current/fzf.fish"
 if type -q fzf; fzf --fish | source; end
 
 # Initialize zoxide for fast directory jumping

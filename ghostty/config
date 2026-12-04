@@ -51,6 +51,7 @@ quick-terminal-position = center
 # a previously saved size for that monitor takes precedence over this default.
 quick-terminal-size = 80%,80%
 quick-terminal-screen = mouse
+quick-terminal-autohide = false
 quick-terminal-space-behavior = move
 
 # This setting hides the mouse cursor while typing to reduce distractions.

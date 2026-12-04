@@ -47,7 +47,8 @@ reloads through its native `SIGUSR2` handler; use its configured `cmd+shift+r`
 binding as a fallback. Running Neovim instances reload over their local RPC
 sockets, with focus-based refresh as a fallback. OpenCode maps Electric Neon to
 `synthwave84`, Place in Space to `github`, The Matrix to `matrix`, and Spong Bob to
-`system`; foreground tmux panes update through its command palette. New
+`system`. OpenCode 2.x reloads the selected theme from its CLI configuration; 1.x
+updates foreground tmux panes through its command palette. New
 shells pick up the fzf colors. `matrix-nap` defaults to each palette's closest
 named `cmatrix` color. Tmux and Neovim continue to use the high-contrast Matrix
 palette over SSH regardless of the selected local palette.

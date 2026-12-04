@@ -23,7 +23,23 @@ list_themes() {
   done | grep -v '^current$' | sort
 }
 
+initialize_current_theme() {
+  [ -f "$current_file/name" ] && return 0
+
+  for palette in "$themes_dir"/*/palette.lua; do
+    [ -f "$palette" ] || continue
+    default_theme=$(basename "$(dirname "$palette")")
+    rm -f "$current_file"
+    ln -s "$default_theme" "$current_file"
+    return 0
+  done
+
+  printf 'No local themes are available in %s.\n' "$themes_dir" >&2
+  exit 1
+}
+
 print_current_theme() {
+  initialize_current_theme
   cat "$current_file/name"
 }
 
@@ -116,21 +132,47 @@ reload_neovim() {
 
 update_opencode() {
   opencode_theme=$(cat "$themes_dir/$theme/opencode")
-  opencode_state_dir="$HOME/.local/state/opencode"
-  opencode_state="$opencode_state_dir/kv.json"
-  opencode_state_tmp="$opencode_state.tmp.$$"
 
+  command -v opencode >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
-  mkdir -p "$opencode_state_dir"
 
-  if [ -f "$opencode_state" ]; then
-    jq -c --arg name "$opencode_theme" '.theme = $name' \
-      "$opencode_state" > "$opencode_state_tmp" || return 1
-  else
-    jq -nc --arg name "$opencode_theme" '{"theme": $name}' \
-      > "$opencode_state_tmp" || return 1
-  fi
-  mv "$opencode_state_tmp" "$opencode_state"
+  opencode_version=$(opencode --version 2>/dev/null)
+  case "$opencode_version" in
+    *v1.*|1.*)
+      opencode_state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/opencode"
+      opencode_state="$opencode_state_dir/kv.json"
+      opencode_state_tmp="$opencode_state.tmp.$$"
+      mkdir -p "$opencode_state_dir"
+
+      if [ -f "$opencode_state" ]; then
+        jq -c --arg name "$opencode_theme" '.theme = $name' \
+          "$opencode_state" > "$opencode_state_tmp" || return 1
+      else
+        jq -nc --arg name "$opencode_theme" '{"theme": $name}' \
+          > "$opencode_state_tmp" || return 1
+      fi
+      mv "$opencode_state_tmp" "$opencode_state"
+      ;;
+    *v2.*|2.*)
+      opencode_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+      opencode_config="$opencode_config_dir/cli.json"
+      opencode_config_tmp="$opencode_config.tmp.$$"
+      mkdir -p "$opencode_config_dir"
+
+      if [ -f "$opencode_config" ]; then
+        jq -c --arg name "$opencode_theme" \
+          '.theme = ((.theme | if type == "object" then . else {} end) + {name: $name})' \
+          "$opencode_config" > "$opencode_config_tmp" || return 1
+      else
+        jq -nc --arg name "$opencode_theme" \
+          '{"$schema": "https://opencode.ai/v2/cli.json", "theme": {"name": $name}}' \
+          > "$opencode_config_tmp" || return 1
+      fi
+      mv "$opencode_config_tmp" "$opencode_config"
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
 
   opencode_reloaded=0
   if command -v tmux >/dev/null 2>&1; then

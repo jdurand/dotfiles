@@ -33,6 +33,121 @@ rex.action{
 
 rex.bind("ctrl+alt+p", "toggle_previous_session")
 
+local floating_tools = {
+  session_manager = {
+    label = "rex-float-session-manager",
+    command = { "tmux-session-manager", "--no-popup" },
+    bounds = { 0.20, 0.30, 0.60, 0.40 },
+    persistent = false,
+  },
+  lazygit = {
+    label = "rex-float-lazygit",
+    command = { "lazygit" },
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    persistent = false,
+  },
+  lazydocker = {
+    label = "rex-float-lazydocker",
+    command = { "lazydocker" },
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    persistent = false,
+  },
+  yazi = {
+    label = "rex-float-yazi",
+    command = { "yazi" },
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    persistent = false,
+  },
+  assistant = {
+    label = "rex-float-assistant",
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    persistent = true,
+  },
+  scratch = {
+    label = "rex-float-scratch",
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    persistent = true,
+  },
+}
+
+local function floating_tool_in_active_window(ctx, label)
+  local view, err = rex.session.view{}
+  if err ~= nil then error(err, 0) end
+
+  for _, window in ipairs(view.windows) do
+    if window.window_id == view.active_window_id then
+      for _, layer in ipairs(window.layers) do
+        if layer.kind ~= "tiled" then
+          for _, block in ipairs(layer.blocks) do
+            if block.label == label then return layer end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function current_directory(ctx)
+  local terminal = rex.block.call("com.superlogical.terminal", "pwd", {
+    block_id = ctx.block_id,
+  })
+  local pwd = terminal and terminal.pwd
+  if not pwd then return nil end
+
+  local path = pwd:gsub("^file://", "")
+  return (path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+end
+
+local function new_floating_tool(ctx, tool)
+  local options = { cwd = current_directory(ctx) }
+  if tool.command then
+    options.command = tool.command
+  elseif tool.label == floating_tools.assistant.label then
+    options.command = { "/bin/sh", "-lc", os.getenv("ASSISTANT") or "opencode" }
+  end
+
+  local _, err = rex.session.new_layer{
+    bounds = tool.bounds,
+    focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      label = tool.label,
+      options = options,
+    },
+  }
+  if err ~= nil then error(err, 0) end
+end
+
+rex.action{
+  name = "toggle_floating_tool",
+  title = "Toggle Floating Tool",
+  args = { tool = "string" },
+  run = function(ctx, args)
+    local tool = floating_tools[args.tool]
+    if not tool then error("unknown floating tool", 0) end
+
+    local layer = floating_tool_in_active_window(ctx, tool.label)
+    if not layer then
+      new_floating_tool(ctx, tool)
+      return true
+    end
+
+    if tool.persistent then
+      local state = layer.state == "minimized" and "normal" or "minimized"
+      local _, err = rex.session.set_layer_state{
+        layer_id = layer.layer_id,
+        state = state,
+        focus = state == "normal",
+      }
+      if err ~= nil then error(err, 0) end
+    else
+      local _, err = rex.session.close_layer{ layer_id = layer.layer_id }
+      if err ~= nil then error(err, 0) end
+    end
+    return true
+  end,
+}
+
 local pane_directions = { left = true, right = true, up = true, down = true }
 local passthrough_programs = { nvim = true, vim = true, view = true, lazygit = true }
 local nvim_resize_sequences = {
@@ -159,7 +274,12 @@ end
 
 -- tmux prefix (ctrl+a) pane splits from tmux.keymaps.conf.
 rex.bind("ctrl+a>ctrl+a", "pane.send_key", { key = "ctrl+a" })
-rex.bind("ctrl+a>s", "session.switch")
+rex.bind("ctrl+a>s", "toggle_floating_tool", { tool = "session_manager" })
+rex.bind("ctrl+a>g", "toggle_floating_tool", { tool = "lazygit" })
+rex.bind("ctrl+a>d", "toggle_floating_tool", { tool = "lazydocker" })
+rex.bind("ctrl+a>f", "toggle_floating_tool", { tool = "yazi" })
+rex.bind("ctrl+a>a", "toggle_floating_tool", { tool = "assistant" })
+rex.bind("ctrl+a>t", "toggle_floating_tool", { tool = "scratch" })
 rex.bind("ctrl+a>z", "pane.zoom")
 rex.bind("ctrl+a>c", "client.tab.new")
 rex.bind("ctrl+a>,", "client.tab.rename")

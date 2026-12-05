@@ -7,11 +7,31 @@ rex.action{
 rex.bind("cmd+1", "aerospace_reserved")
 rex.bind("cmd+2", "aerospace_reserved")
 rex.bind("cmd+3", "aerospace_reserved")
-rex.bind("ctrl+alt+p", "session.previous")
 rex.bind("alt+shift+pageup", "session.previous")
 rex.bind("alt+shift+pagedown", "session.next")
 rex.bind("alt+shift+up", "session.previous")
 rex.bind("alt+shift+down", "session.next")
+
+rex.action{
+  name = "toggle_previous_session",
+  title = "Toggle Previous Session",
+  description = "Switch between the current and most recently active session.",
+  run = function(ctx)
+    local target, err = rex.call("focus_history.reverse", {
+      not_session_id = ctx.session_id,
+    })
+    if err ~= nil then error(err, 0) end
+    if not target.reversed then return true end
+
+    rex.client.queue("session.select", {
+      session_id = target.session_id,
+      window_id = target.window_id,
+    })
+    return true
+  end,
+}
+
+rex.bind("ctrl+alt+p", "toggle_previous_session")
 
 local pane_directions = { left = true, right = true, up = true, down = true }
 local passthrough_programs = { nvim = true, vim = true, view = true, lazygit = true }
@@ -141,6 +161,12 @@ end
 rex.bind("ctrl+a>ctrl+a", "pane.send_key", { key = "ctrl+a" })
 rex.bind("ctrl+a>s", "session.switch")
 rex.bind("ctrl+a>z", "pane.zoom")
+rex.bind("ctrl+a>c", "client.tab.new")
+rex.bind("ctrl+a>,", "client.tab.rename")
+rex.bind("ctrl+a>n", "client.tab.next")
+rex.bind("ctrl+a>p", "client.tab.previous")
+rex.bind("ctrl+a>[", "pane.copy_mode.enter")
+rex.bind("ctrl+a>shift+1", "pane.move_to_new_tab")
 rex.bind("ctrl+a>ctrl+f", "pane.zoom")
 rex.bind("ctrl+a>u", "pane.copy_mode.enter")
 rex.bind("ctrl+a>v", "copy_mode_select")

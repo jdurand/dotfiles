@@ -7,21 +7,23 @@ build: build-release
 
 # Build in release mode (optimized)
 build-release:
-	@echo "Building tmux-session-manager in release mode..."
-	cargo build --release
+	@echo "Building mux-session-manager in release mode..."
+	cargo build --release --bins
 	@mkdir -p bin
-	cp target/release/tmux-session-manager bin/tmux-session-manager.new
-	mv -f bin/tmux-session-manager.new bin/tmux-session-manager
-	@echo "✓ Built: bin/tmux-session-manager"
+	cp target/release/mux-session-manager bin/mux-session-manager.new
+	mv -f bin/mux-session-manager.new bin/mux-session-manager
+	ln -sf mux-session-manager bin/tmux-session-manager
+	@echo "✓ Built: bin/mux-session-manager (tmux-session-manager compatibility link)"
 
 # Build in debug mode (faster compilation)
 build-debug:
-	@echo "Building tmux-session-manager in debug mode..."
-	cargo build
+	@echo "Building mux-session-manager in debug mode..."
+	cargo build --bins
 	@mkdir -p bin
-	cp target/debug/tmux-session-manager bin/tmux-session-manager.new
-	mv -f bin/tmux-session-manager.new bin/tmux-session-manager
-	@echo "✓ Built: bin/tmux-session-manager (debug)"
+	cp target/debug/mux-session-manager bin/mux-session-manager.new
+	mv -f bin/mux-session-manager.new bin/mux-session-manager
+	ln -sf mux-session-manager bin/tmux-session-manager
+	@echo "✓ Built: bin/mux-session-manager (debug)"
 
 # Clean build artifacts
 clean:
@@ -30,15 +32,15 @@ clean:
 
 # Install to system (requires admin privileges)
 install: build-release
-	@echo "Installing tmux-session-manager to /usr/local/bin..."
-	sudo cp bin/tmux-session-manager /usr/local/bin/
-	sudo chmod +x /usr/local/bin/tmux-session-manager
-	@echo "✓ Installed to /usr/local/bin/tmux-session-manager"
+	@echo "Installing mux-session-manager to /usr/local/bin..."
+	sudo cp bin/mux-session-manager /usr/local/bin/
+	sudo ln -sf mux-session-manager /usr/local/bin/tmux-session-manager
+	@echo "✓ Installed mux-session-manager and compatibility link"
 
 # Uninstall from system
 uninstall:
-	@echo "Removing tmux-session-manager from /usr/local/bin..."
-	sudo rm -f /usr/local/bin/tmux-session-manager
+	@echo "Removing mux-session-manager from /usr/local/bin..."
+	sudo rm -f /usr/local/bin/mux-session-manager /usr/local/bin/tmux-session-manager
 	@echo "✓ Uninstalled"
 
 # Run tests
@@ -47,11 +49,11 @@ test:
 
 # Run doctor command
 doctor: build-release
-	./bin/tmux-session-manager --doctor
+	./bin/mux-session-manager --doctor
 
 # Run info command
 info: build-release
-	./bin/tmux-session-manager --info
+	./bin/mux-session-manager --info
 
 # Development: watch for changes and rebuild
 watch:
@@ -74,7 +76,7 @@ format:
 
 # Run the built binary
 run: build-release
-	./bin/tmux-session-manager
+	./bin/mux-session-manager
 
 # Create a dynamic plugin template
 plugin-template:
@@ -159,7 +161,7 @@ build-plugins:
 
 # Help message
 help:
-	@echo "tmux-session-manager Rust Build System"
+	@echo "mux-session-manager Rust Build System"
 	@echo "======================================"
 	@echo ""
 	@echo "Targets:"

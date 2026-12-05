@@ -1,18 +1,20 @@
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use std::path::Path;
+use std::sync::Arc;
 use tokio::process::Command;
 
-use crate::core::{session::{SessionContext, SessionItem, SessionMetadata}, tmux::TmuxClient};
+use crate::core::{backend::{BackendKind, SessionBackend}, session::{SessionContext, SessionItem, SessionMetadata}};
+use crate::core::tmuxinator_config::TmuxinatorProject;
 use crate::plugins::SessionPlugin;
 
 pub struct TmuxinatorPlugin {
-    tmux: TmuxClient,
+    backend: Arc<dyn SessionBackend>,
     config_dirs: Vec<String>,
 }
 
 impl TmuxinatorPlugin {
-    pub fn new() -> Self {
+    pub fn new(backend: Arc<dyn SessionBackend>) -> Self {
         let mut config_dirs = Vec::new();
 
         // Default tmuxinator config locations (~/.tmuxinator and ~/.config/tmuxinator)
@@ -30,7 +32,7 @@ impl TmuxinatorPlugin {
         }
 
         Self {
-            tmux: TmuxClient::new(),
+            backend,
             config_dirs,
         }
     }
@@ -49,11 +51,9 @@ impl TmuxinatorPlugin {
                 let path = entry.path();
                 if let Some(extension) = path.extension() {
                     if extension == "yml" || extension == "yaml" {
-                        if let Some(file_stem) = path.file_stem() {
-                            if let Some(name) = file_stem.to_str() {
-                                if !configs.iter().any(|(existing, _)| existing == name) {
-                                    configs.push((name.to_string(), path.to_string_lossy().to_string()));
-                                }
+                        if let Ok(project) = TmuxinatorProject::load(&path) {
+                            if !configs.iter().any(|(existing, _)| existing == &project.name) {
+                                configs.push((project.name, path.to_string_lossy().to_string()));
                             }
                         }
                     }
@@ -74,41 +74,21 @@ impl TmuxinatorPlugin {
     }
 
     async fn read_config_summary(&self, config_path: &str) -> Result<String> {
-        let content = tokio::fs::read_to_string(config_path).await?;
+        Ok(TmuxinatorProject::load(Path::new(config_path))?.summary())
+    }
 
-        // Simple YAML parsing to extract some basic info
-        let mut summary = String::new();
-        let mut root_dir = None;
-        let mut windows = Vec::new();
+    async fn run_hook(&self, hook: Option<&String>, root: &str) -> Result<()> {
+        let Some(hook) = hook.filter(|value| !value.trim().is_empty()) else { return Ok(()); };
+        let output = Command::new("/bin/sh").args(["-lc", hook]).current_dir(root).output().await?;
+        if output.status.success() { Ok(()) } else { Err(anyhow!("tmuxinator hook failed: {}", String::from_utf8_lossy(&output.stderr).trim())) }
+    }
 
-        for line in content.lines() {
-            let line = line.trim();
-
-            if line.starts_with("root:") {
-                root_dir = line.strip_prefix("root:").map(|s| s.trim().trim_matches('"'));
-            } else if line.starts_with("windows:") {
-                continue; // Start of windows section
-            } else if line.starts_with("- ") || line.starts_with("  - ") {
-                // Window definition
-                let window_def = line.trim_start_matches("- ").trim();
-                if let Some(colon_pos) = window_def.find(':') {
-                    let window_name = &window_def[..colon_pos];
-                    windows.push(window_name.trim().to_string());
-                } else {
-                    windows.push(window_def.to_string());
-                }
-            }
-        }
-
-        if let Some(root) = root_dir {
-            summary.push_str(&format!("Root: {}\n", root));
-        }
-
-        if !windows.is_empty() {
-            summary.push_str(&format!("Windows: {}\n", windows.join(", ")));
-        }
-
-        Ok(summary)
+    async fn create_rex_project(&self, metadata: &SessionMetadata) -> Result<()> {
+        let path = metadata.get_property("config_path").ok_or_else(|| anyhow!("Tmuxinator config path is missing"))?;
+        let project = TmuxinatorProject::load(Path::new(path))?;
+        self.run_hook(project.on_project_start.as_ref(), &project.root).await?;
+        self.run_hook(project.on_project_first_start.as_ref(), &project.root).await?;
+        self.backend.create_project(&project).await
     }
 }
 
@@ -127,11 +107,11 @@ impl SessionPlugin for TmuxinatorPlugin {
     }
 
     fn dependencies(&self) -> Vec<&str> {
-        vec!["tmuxinator"]
+        if self.backend.kind() == BackendKind::Tmux { vec!["tmuxinator"] } else { self.backend.dependencies() }
     }
 
     async fn discover(&self, context: &SessionContext) -> Result<Vec<SessionItem>> {
-        if !self.is_tmuxinator_available().await {
+        if self.backend.kind() == BackendKind::Tmux && !self.is_tmuxinator_available().await {
             return Ok(Vec::new());
         }
 
@@ -147,10 +127,12 @@ impl SessionPlugin for TmuxinatorPlugin {
 
             let is_current = context.current_session.as_ref() == Some(&config_name);
 
+            let attach = TmuxinatorProject::load(Path::new(&config_path)).map(|project| project.attach).unwrap_or(true);
             let metadata = SessionMetadata::new("tmuxinator".to_string())
                 .with_exists(is_active)
                 .with_path(config_path.clone())
-                .with_property("config_path".to_string(), config_path);
+                .with_property("config_path".to_string(), config_path)
+                .with_property("attach".to_string(), attach.to_string());
 
             let mut session_item = SessionItem::new(
                 config_name,
@@ -180,12 +162,14 @@ impl SessionPlugin for TmuxinatorPlugin {
 
         for (config_name, config_path) in configs {
             if config_name == session_name {
-                let is_active = self.tmux.has_session(session_name).await;
+                let is_active = self.backend.has_session(session_name).await;
 
+                let attach = TmuxinatorProject::load(Path::new(&config_path)).map(|project| project.attach).unwrap_or(true);
                 return Ok(SessionMetadata::new("tmuxinator".to_string())
                     .with_exists(is_active)
                     .with_path(config_path.clone())
-                    .with_property("config_path".to_string(), config_path));
+                    .with_property("config_path".to_string(), config_path)
+                    .with_property("attach".to_string(), attach.to_string()));
             }
         }
 
@@ -193,14 +177,17 @@ impl SessionPlugin for TmuxinatorPlugin {
     }
 
     async fn switch(&self, session_name: &str, metadata: &SessionMetadata) -> Result<()> {
-        if self.tmux.has_session(session_name).await {
+        if self.backend.has_session(session_name).await {
             // Session already exists, just switch to it
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(session_name).await
-            } else {
-                self.tmux.attach_session(session_name).await
-            }
+            self.backend.switch_session(session_name).await
         } else {
+            if self.backend.kind() == BackendKind::Rex {
+                self.create_rex_project(metadata).await?;
+                if metadata.get_property("attach").map_or(true, |attach| attach != "false") {
+                    self.backend.switch_session(session_name).await?;
+                }
+                return Ok(());
+            }
             // Start tmuxinator session (pass -p so configs from both ~/.tmuxinator
             // and ~/.config/tmuxinator work additively)
             let mut cmd = Command::new("tmuxinator");
@@ -216,15 +203,15 @@ impl SessionPlugin for TmuxinatorPlugin {
             }
 
             // Attach to the newly created session
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(session_name).await
-            } else {
-                self.tmux.attach_session(session_name).await
-            }
+            self.backend.switch_session(session_name).await
         }
     }
 
     async fn start(&self, session_name: &str, metadata: &SessionMetadata) -> Result<()> {
+        if self.backend.kind() == BackendKind::Rex {
+            if !self.backend.has_session(session_name).await { self.create_rex_project(metadata).await?; }
+            return Ok(());
+        }
         // Start in background without attaching
         let mut cmd = Command::new("tmuxinator");
         cmd.arg("start").arg(session_name).arg("--detach");
@@ -267,7 +254,7 @@ impl SessionPlugin for TmuxinatorPlugin {
                 preview.push_str("\x1b[1;32mSession is currently active\x1b[0m\n");
 
                 // Try to show session info
-                if let Ok((windows, _)) = self.tmux.get_session_info(session_name).await {
+                if let Ok((windows, _)) = self.backend.get_session_info(session_name).await {
                     preview.push_str(&format!("Windows: {}\n", windows));
                 }
             } else {
@@ -284,5 +271,9 @@ impl SessionPlugin for TmuxinatorPlugin {
         vec![
             "\x1b[0;90m●\x1b[0m - Tmuxinator config".to_string(),
         ]
+    }
+
+    async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
+        self.backend.kill_session(session_name).await
     }
 }

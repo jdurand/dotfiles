@@ -29,7 +29,9 @@ pub struct SessionMetadata {
 
 #[derive(Debug, Clone)]
 pub struct SessionContext {
+    pub backend: String,
     pub current_session: Option<String>,
+    pub current_session_id: Option<String>,
     pub active_sessions: Vec<String>,
     pub scratch_sessions: Vec<String>,
     pub all_tmux_sessions: Vec<TmuxSession>,
@@ -37,6 +39,8 @@ pub struct SessionContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TmuxSession {
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub last_attached: DateTime<Utc>,
     pub windows: u32,
@@ -156,15 +160,27 @@ impl SessionMetadata {
 impl SessionContext {
     pub fn new() -> Self {
         Self {
+            backend: "tmux".to_string(),
             current_session: None,
+            current_session_id: None,
             active_sessions: Vec::new(),
             scratch_sessions: Vec::new(),
             all_tmux_sessions: Vec::new(),
         }
     }
 
+    pub fn with_backend(mut self, backend: impl Into<String>) -> Self {
+        self.backend = backend.into();
+        self
+    }
+
     pub fn with_current_session(mut self, session: Option<String>) -> Self {
         self.current_session = session;
+        self
+    }
+
+    pub fn with_current_session_id(mut self, id: Option<String>) -> Self {
+        self.current_session_id = id;
         self
     }
 

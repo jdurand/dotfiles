@@ -1,7 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use chrono::{TimeZone, Utc};
 use tokio::process::Command;
+use async_trait::async_trait;
 
+use crate::core::backend::{BackendKind, SessionBackend};
 use crate::core::session::{is_floating_session, SessionContext, TmuxSession};
 
 pub struct TmuxClient {
@@ -21,6 +23,7 @@ impl TmuxClient {
         let (active_sessions, scratch_sessions) = self.categorize_sessions(&all_sessions, &current_session);
 
         Ok(SessionContext::new()
+            .with_backend("tmux")
             .with_current_session(current_session)
             .with_active_sessions(active_sessions)
             .with_scratch_sessions(scratch_sessions)
@@ -224,6 +227,7 @@ impl TmuxClient {
             .unwrap_or_else(|| Utc.timestamp_opt(0, 0).single().unwrap());
 
         Ok(Some(TmuxSession {
+            id: name.clone(),
             name,
             last_attached,
             windows,
@@ -273,6 +277,24 @@ impl TmuxClient {
     pub fn is_inside_tmux() -> bool {
         std::env::var("TMUX").is_ok()
     }
+}
+
+#[async_trait]
+impl SessionBackend for TmuxClient {
+    fn kind(&self) -> BackendKind { BackendKind::Tmux }
+    fn is_inside(&self) -> bool { Self::is_inside_tmux() }
+    fn dependencies(&self) -> Vec<&'static str> { vec!["tmux"] }
+    async fn get_session_context(&self) -> Result<SessionContext> { self.get_session_context().await }
+    async fn has_session(&self, session: &str) -> bool { self.has_session(session).await }
+    async fn get_session_path(&self, session: &str) -> Result<Option<String>> { self.get_session_path(session).await }
+    async fn switch_session(&self, session: &str) -> Result<()> {
+        if Self::is_inside_tmux() { self.switch_client(session).await } else { self.attach_session(session).await }
+    }
+    async fn new_session(&self, label: &str, path: Option<&str>) -> Result<()> { self.new_session(label, path).await }
+    async fn kill_session(&self, session: &str) -> Result<()> { self.kill_session(session).await }
+    async fn rename_session(&self, session: &str, label: &str) -> Result<()> { self.rename_session(session, label).await }
+    async fn capture_session(&self, session: &str) -> Result<String> { self.capture_pane(session).await }
+    async fn get_session_info(&self, session: &str) -> Result<(u32, bool)> { self.get_session_info(session).await }
 }
 
 #[cfg(test)]

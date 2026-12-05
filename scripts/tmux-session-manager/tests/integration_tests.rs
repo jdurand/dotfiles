@@ -21,6 +21,7 @@ impl MockTmuxClient {
 
     fn add_session(&mut self, name: String, last_attached_unix: i64) -> &mut Self {
         let tmux_session = TmuxSession {
+            id: name.clone(),
             name: name.clone(),
             last_attached: Utc.timestamp_opt(last_attached_unix, 0).single().unwrap(),
             windows: 1,

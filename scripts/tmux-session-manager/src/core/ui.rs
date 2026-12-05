@@ -4,8 +4,9 @@ use std::process::Stdio;
 use tempfile::NamedTempFile;
 use tokio::process::Command;
 use tokio::io::AsyncWriteExt;
+use std::sync::Arc;
 
-use crate::core::tmux::TmuxClient;
+use crate::core::backend::{BackendKind, SessionBackend};
 use crate::plugins::PluginManager;
 use crate::core::session::SessionContext;
 
@@ -13,6 +14,7 @@ pub struct FzfInterface<'a> {
     pub plugin_manager: &'a PluginManager,
     preview_enabled: bool,
     force_no_popup: bool,
+    backend: Arc<dyn SessionBackend>,
 }
 
 #[derive(Debug, Clone)]
@@ -22,11 +24,12 @@ pub struct FzfResult {
 }
 
 impl<'a> FzfInterface<'a> {
-    pub fn new(plugin_manager: &'a PluginManager) -> Self {
+    pub fn new(plugin_manager: &'a PluginManager, backend: Arc<dyn SessionBackend>) -> Self {
         Self {
             plugin_manager,
             preview_enabled: true, // Default enabled
             force_no_popup: false, // Default to use popup when inside tmux
+            backend,
         }
     }
 
@@ -41,24 +44,18 @@ impl<'a> FzfInterface<'a> {
     }
 
     pub async fn show_session_selector(&mut self, context: &SessionContext) -> Result<FzfResult> {
-        let sessions = self.plugin_manager.discover_all_sessions(context).await?;
-
-        if sessions.is_empty() {
-            return Ok(FzfResult {
-                key: None,
-                selection: None,
-            });
-        }
-
-        let formatted_sessions: Vec<String> = sessions
-            .iter()
-            .map(|s| s.format_for_display())
-            .collect();
-
-        if TmuxClient::is_inside_tmux() && !self.force_no_popup {
+        if self.backend.kind() == BackendKind::Tmux && self.backend.is_inside() && !self.force_no_popup {
+            let sessions = self.plugin_manager.discover_all_sessions(context).await?;
+            if sessions.is_empty() {
+                return Ok(FzfResult { key: None, selection: None });
+            }
+            let formatted_sessions: Vec<String> = sessions.iter().map(|s| s.format_for_display()).collect();
             self.show_tmux_popup(formatted_sessions, context).await
         } else {
-            self.show_regular_fzf(formatted_sessions, context).await
+            // Rex layers start a terminal before this process runs. Start fzf
+            // immediately so that terminal displays its picker chrome while
+            // potentially slow backend and worktree discovery happens.
+            self.show_regular_fzf(context).await
         }
     }
 
@@ -132,7 +129,7 @@ impl<'a> FzfInterface<'a> {
         self.parse_fzf_result(&result)
     }
 
-    async fn show_regular_fzf(&mut self, sessions: Vec<String>, context: &SessionContext) -> Result<FzfResult> {
+    async fn show_regular_fzf(&mut self, context: &SessionContext) -> Result<FzfResult> {
         let title = self.build_title().await?;
         let preview_script = NamedTempFile::new()?;
         self.create_preview_script(&preview_script, context).await?;
@@ -154,7 +151,7 @@ impl<'a> FzfInterface<'a> {
         );
 
         let mut cmd = Command::new("fzf");
-        if !TmuxClient::is_inside_tmux() || !self.force_no_popup {
+        if !self.backend.is_inside() || !self.force_no_popup {
             cmd.arg("--height=40%");
         }
         let mut child = cmd.args(&[
@@ -175,12 +172,17 @@ impl<'a> FzfInterface<'a> {
             .stderr(Stdio::null())
             .spawn()?;
 
-        // Write sessions to stdin
+        // Discover only after fzf owns the terminal. fzf keeps reading this
+        // pipe while it renders, so candidates appear as soon as discovery
+        // completes instead of leaving the Rex floating terminal blank.
+        let sessions = self.plugin_manager.discover_all_sessions(context).await?;
+
+        // Write the completed candidate set to fzf's already-open input pipe.
         if let Some(stdin) = child.stdin.take() {
             let mut stdin = tokio::io::BufWriter::new(stdin);
             for session in &sessions {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(session.as_bytes()).await?;
+                let formatted = session.format_for_display();
+                stdin.write_all(formatted.as_bytes()).await?;
                 stdin.write_all(b"\n").await?;
             }
             stdin.flush().await?;
@@ -242,7 +244,7 @@ esac
 
     async fn check_missing_dependencies(&self) -> Vec<String> {
         let mut missing = Vec::new();
-        let common_deps = ["tmuxinator", "git"];
+        let common_deps = if self.backend.kind() == BackendKind::Tmux { vec!["tmuxinator", "git"] } else { vec!["git"] };
 
         for dep in &common_deps {
             if !self.command_exists(dep).await {
@@ -329,14 +331,13 @@ esac
         let prompt_result = self.prompt_for_session_name().await?;
         if let Some(session_name) = prompt_result {
             // Create the new session
-            let tmux = TmuxClient::new();
-            tmux.new_session(&session_name, None).await?;
+            self.backend.new_session(&session_name, None).await?;
         }
         Ok(())
     }
 
     async fn prompt_for_session_name(&self) -> Result<Option<String>> {
-        if TmuxClient::is_inside_tmux() {
+        if self.backend.kind() == BackendKind::Tmux && self.backend.is_inside() {
             // Use tmux command-prompt for input
             self.tmux_prompt("New session name:", "new-session -d -s '%%'").await
         } else {
@@ -350,14 +351,13 @@ esac
         let prompt_result = self.prompt_for_rename(old_session_name).await?;
         if let Some(new_session_name) = prompt_result {
             // Rename the session
-            let tmux = TmuxClient::new();
-            tmux.rename_session(old_session_name, &new_session_name).await?;
+            self.backend.rename_session(old_session_name, &new_session_name).await?;
         }
         Ok(())
     }
 
     async fn prompt_for_rename(&self, current_name: &str) -> Result<Option<String>> {
-        if TmuxClient::is_inside_tmux() {
+        if self.backend.kind() == BackendKind::Tmux && self.backend.is_inside() {
             // Use tmux command-prompt for input with current name as default
             self.tmux_prompt_with_default(&format!("Rename '{}' to:", current_name), &format!("rename-session -t '{}' '{{}}'", current_name), current_name).await
         } else {

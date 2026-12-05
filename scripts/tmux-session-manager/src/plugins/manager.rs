@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::core::backend::SessionBackend;
+use crate::core::tmux::TmuxClient;
 use crate::core::session::{SessionContext, SessionItem};
 use crate::plugins::{
     active::ActivePlugin,
@@ -22,14 +24,18 @@ pub struct PluginManager {
 
 impl PluginManager {
     pub fn new() -> Self {
+        Self::with_backend(Arc::new(TmuxClient::new()))
+    }
+
+    pub fn with_backend(backend: Arc<dyn SessionBackend>) -> Self {
         let mut builtin_plugins: Vec<Box<dyn SessionPlugin>> = Vec::new();
 
         // Register builtin plugins in priority order
-        builtin_plugins.push(Box::new(RecentPlugin::new()));
-        builtin_plugins.push(Box::new(WorktreePlugin::new()));
-        builtin_plugins.push(Box::new(ActivePlugin::new()));
-        builtin_plugins.push(Box::new(TmuxinatorPlugin::new()));
-        builtin_plugins.push(Box::new(ScratchPlugin::new()));
+        builtin_plugins.push(Box::new(RecentPlugin::new(backend.clone())));
+        builtin_plugins.push(Box::new(WorktreePlugin::new(backend.clone())));
+        builtin_plugins.push(Box::new(ActivePlugin::new(backend.clone())));
+        builtin_plugins.push(Box::new(TmuxinatorPlugin::new(backend.clone())));
+        builtin_plugins.push(Box::new(ScratchPlugin::new(backend)));
 
         Self {
             builtin_plugins,
@@ -199,7 +205,7 @@ impl PluginManager {
 
     pub async fn kill_session(&self, session_name: &str, context: &SessionContext) -> Result<()> {
         if let Some(plugin) = self.find_plugin_for_session(session_name, context).await {
-            plugin.kill(session_name).await
+            plugin.kill(session_name, context).await
         } else {
             Err(anyhow!("No plugin found for session: {}", session_name))
         }

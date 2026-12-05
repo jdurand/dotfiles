@@ -1,4 +1,5 @@
 local tnoremap = require('user.keymaps.bind').tnoremap
+local rex_navigation = require('user.rex_navigation')
 local terminal_ai_agent_jobs = {}
 
 local function get_project_root()
@@ -67,6 +68,11 @@ local function ai_agent_tag(root, agent)
 end
 
 local function map_ai_terminal_navigation(buffer)
+  if rex_navigation.in_rex() then
+    rex_navigation.map_terminal_navigation(buffer)
+    return
+  end
+
   tnoremap('<C-h>', '<cmd>lua require("tmux").move_left()<cr>', { buffer = buffer })
   tnoremap('<C-j>', '<cmd>lua require("tmux").move_bottom()<cr>', { buffer = buffer })
   tnoremap('<C-k>', '<cmd>lua require("tmux").move_top()<cr>', { buffer = buffer })
@@ -601,10 +607,7 @@ return {
             -- tnoremap('<C-l>', '<C-\\><C-n><C-w>l', opts)
 
             -- Map Ctrl+h/j/k/l to navigate between tmux panes
-            tnoremap('<C-h>', '<cmd>lua require("tmux").move_left()<cr>', { buffer = buffer })
-            tnoremap('<C-j>', '<cmd>lua require("tmux").move_bottom()<cr>', { buffer = buffer })
-            tnoremap('<C-k>', '<cmd>lua require("tmux").move_top()<cr>', { buffer = buffer })
-            tnoremap('<C-l>', '<cmd>lua require("tmux").move_right()<cr>', { buffer = buffer })
+            map_ai_terminal_navigation(buffer)
           end
         end
       })

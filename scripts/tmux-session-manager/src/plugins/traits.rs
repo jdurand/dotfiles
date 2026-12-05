@@ -27,11 +27,8 @@ pub trait SessionPlugin: Send + Sync {
     }
 
     /// Kill a session
-    async fn kill(&self, session_name: &str) -> Result<()> {
-        // Default implementation - can be overridden
-        use crate::core::tmux::TmuxClient;
-        let tmux = TmuxClient::new();
-        tmux.kill_session(session_name).await
+    async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
+        Err(anyhow::anyhow!("Plugin does not implement session deletion: {}", session_name))
     }
 
 

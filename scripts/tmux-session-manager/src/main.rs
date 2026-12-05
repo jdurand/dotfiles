@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Arg, Command};
+use std::sync::Arc;
 
 mod config;
 mod core;
@@ -7,6 +8,8 @@ mod plugins;
 
 use config::Config;
 use core::{
+    backend::SessionBackend,
+    rex::RexClient,
     tmux::TmuxClient,
     ui::FzfInterface,
 };
@@ -18,6 +21,13 @@ async fn main() -> Result<()> {
         .version("0.1.0")
         .author("Jim Durand <hello@jdurand.com>")
         .about("High-performance tmux session manager with plugin system")
+        .arg(
+            Arg::new("backend")
+                .long("backend")
+                .value_parser(["auto", "tmux", "rex"])
+                .default_value("auto")
+                .help("Session backend to use (default: auto)"),
+        )
         .arg(
             Arg::new("doctor")
                 .long("doctor")
@@ -55,7 +65,15 @@ async fn main() -> Result<()> {
     let mut config = Config::load().await?;
 
     // Initialize components
-    let mut plugin_manager = PluginManager::new();
+    let requested_backend = matches.get_one::<String>("backend").map(String::as_str).unwrap_or("auto");
+    let requested_backend = if requested_backend == "auto" { config.default_backend.as_deref().unwrap_or("auto") } else { requested_backend };
+    let backend: Arc<dyn SessionBackend> = match requested_backend {
+        "tmux" => Arc::new(TmuxClient::new()),
+        "rex" => Arc::new(RexClient::new()),
+        _ if RexClient::new().is_inside() => Arc::new(RexClient::new()),
+        _ => Arc::new(TmuxClient::new()),
+    };
+    let mut plugin_manager = PluginManager::with_backend(backend.clone());
 
     // Load dynamic plugins
     let plugin_dir = config.get_plugin_dir();
@@ -63,21 +81,19 @@ async fn main() -> Result<()> {
         eprintln!("Warning: Failed to load dynamic plugins: {}", e);
     }
 
-    let tmux = TmuxClient::new();
-
     // Handle command line arguments
     if matches.get_flag("doctor") {
-        return doctor_command(&plugin_manager).await;
+        return doctor_command(&plugin_manager, backend.as_ref()).await;
     }
 
     if matches.get_flag("info") {
-        return info_command(&plugin_manager, &tmux).await;
+        return info_command(&plugin_manager, backend.as_ref()).await;
     }
 
     if let Some(values) = matches.get_many::<String>("generate-preview") {
         let values: Vec<&String> = values.collect();
         if values.len() == 2 {
-            return generate_preview_command(&plugin_manager, &tmux, values[0], values[1]).await;
+            return generate_preview_command(&plugin_manager, backend.as_ref(), values[0], values[1]).await;
         }
     }
 
@@ -86,21 +102,21 @@ async fn main() -> Result<()> {
     }
 
     // Main interactive mode
-    run_interactive_mode(&mut config, plugin_manager, tmux, matches.get_flag("no-popup")).await
+    run_interactive_mode(&mut config, plugin_manager, backend, matches.get_flag("no-popup")).await
 }
 
 async fn run_interactive_mode(
     config: &mut Config,
     plugin_manager: PluginManager,
-    tmux: TmuxClient,
+    backend: Arc<dyn SessionBackend>,
     force_no_popup: bool,
 ) -> Result<()> {
     loop {
         // Get session context
-        let context = tmux.get_session_context().await?;
+        let context = backend.get_session_context().await?;
 
         // Create UI interface
-        let mut ui = FzfInterface::new(&plugin_manager)
+        let mut ui = FzfInterface::new(&plugin_manager, backend.clone())
             .with_preview_enabled(config.preview_enabled)
             .with_force_no_popup(force_no_popup);
 
@@ -162,8 +178,8 @@ async fn run_interactive_mode(
     Ok(())
 }
 
-async fn doctor_command(plugin_manager: &PluginManager) -> Result<()> {
-    println!("tmux-session-manager doctor");
+async fn doctor_command(plugin_manager: &PluginManager, backend: &dyn SessionBackend) -> Result<()> {
+    println!("mux-session-manager doctor ({})", backend.kind().as_str());
     println!("==========================");
     println!();
 
@@ -178,7 +194,8 @@ async fn doctor_command(plugin_manager: &PluginManager) -> Result<()> {
     }
 
     let mut error_count = 0;
-    let all_dependencies = vec!["tmux", "fzf"]; // Core dependencies
+    let mut all_dependencies = backend.dependencies();
+    all_dependencies.push("fzf");
 
     for (name, description, _priority) in &plugins {
         // TODO: Get plugin dependencies and check them
@@ -212,21 +229,21 @@ async fn doctor_command(plugin_manager: &PluginManager) -> Result<()> {
     Ok(())
 }
 
-async fn info_command(plugin_manager: &PluginManager, tmux: &TmuxClient) -> Result<()> {
-    println!("tmux-session-manager info");
+async fn info_command(plugin_manager: &PluginManager, backend: &dyn SessionBackend) -> Result<()> {
+    println!("mux-session-manager info ({})", backend.kind().as_str());
     println!("=========================");
     println!();
 
     println!("Environment:");
     println!("------------");
 
-    let current_session = if TmuxClient::is_inside_tmux() {
-        tmux.get_session_context().await?.current_session.unwrap_or_else(|| "NOT IN TMUX".to_string())
+    let current_session = if backend.is_inside() {
+        backend.get_session_context().await?.current_session.unwrap_or_else(|| "NOT IN MULTIPLEXER".to_string())
     } else {
-        "NOT IN TMUX".to_string()
+        "NOT IN MULTIPLEXER".to_string()
     };
 
-    println!("Current tmux session: {}", current_session);
+    println!("Current session: {}", current_session);
     println!("Working directory: {}", std::env::current_dir()?.display());
     println!();
 
@@ -244,7 +261,7 @@ async fn info_command(plugin_manager: &PluginManager, tmux: &TmuxClient) -> Resu
     println!("Session generation:");
     println!("------------------");
 
-    let context = tmux.get_session_context().await?;
+    let context = backend.get_session_context().await?;
     let sessions = plugin_manager.discover_all_sessions(&context).await?;
 
     println!("Session count: {}", sessions.len());
@@ -268,8 +285,8 @@ async fn info_command(plugin_manager: &PluginManager, tmux: &TmuxClient) -> Resu
     Ok(())
 }
 
-async fn generate_preview_command(plugin_manager: &PluginManager, tmux: &TmuxClient, session_name: &str, _selection: &str) -> Result<()> {
-    let context = tmux.get_session_context().await?;
+async fn generate_preview_command(plugin_manager: &PluginManager, backend: &dyn SessionBackend, session_name: &str, _selection: &str) -> Result<()> {
+    let context = backend.get_session_context().await?;
     let preview = plugin_manager.preview_session(session_name, &context).await?;
     println!("{}", preview);
     Ok(())
@@ -317,5 +334,3 @@ async fn command_exists(command: &str) -> bool {
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
-
-

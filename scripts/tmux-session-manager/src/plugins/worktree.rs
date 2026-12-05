@@ -1,26 +1,25 @@
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use std::path::Path;
+use std::sync::Arc;
 use tokio::process::Command;
 
-use crate::core::{session::{SessionContext, SessionItem, SessionMetadata}, tmux::TmuxClient};
+use crate::core::{backend::SessionBackend, session::{SessionContext, SessionItem, SessionMetadata}};
 use crate::plugins::SessionPlugin;
 
 pub struct WorktreePlugin {
-    tmux: TmuxClient,
+    backend: Arc<dyn SessionBackend>,
 }
 
 impl WorktreePlugin {
-    pub fn new() -> Self {
-        Self {
-            tmux: TmuxClient::new(),
-        }
+    pub fn new(backend: Arc<dyn SessionBackend>) -> Self {
+        Self { backend }
     }
 
     async fn get_current_repo_root(&self, context: &SessionContext) -> Result<Option<String>> {
         // Try to get current session directory first
         let current_dir = if let Some(current_session) = &context.current_session {
-            self.tmux.get_session_path(current_session).await?
+            self.backend.get_session_path(current_session).await?
         } else {
             Some(std::env::current_dir()?.to_string_lossy().to_string())
         };
@@ -87,7 +86,7 @@ impl WorktreePlugin {
     }
 
     async fn is_session_in_worktree(&self, session_name: &str) -> Result<bool> {
-        if let Some(session_path) = self.tmux.get_session_path(session_name).await? {
+            if let Some(session_path) = self.backend.get_session_path(session_name).await? {
             let git_file = Path::new(&session_path).join(".git");
             if git_file.exists() {
                 // Check if .git is a file (worktree) or directory (regular repo)
@@ -105,13 +104,8 @@ impl WorktreePlugin {
         Ok(false)
     }
 
-    /// Generate a tmux-safe session name (tmux doesn't like names starting with dots)
-    fn get_tmux_safe_name(&self, session_name: &str) -> String {
-        if session_name.starts_with('.') {
-            session_name[1..].to_string() // Remove the leading dot
-        } else {
-            session_name.to_string()
-        }
+    fn get_backend_safe_name(&self, session_name: &str) -> String {
+        self.backend.sanitize_session_name(session_name)
     }
 }
 
@@ -136,7 +130,7 @@ impl SessionPlugin for WorktreePlugin {
     async fn discover(&self, context: &SessionContext) -> Result<Vec<SessionItem>> {
         let mut sessions = Vec::new();
 
-        // First, check existing tmux sessions for worktrees
+        // First, check existing multiplexer sessions for worktrees
         let mut discovered_worktrees = Vec::new();
         for tmux_session in &context.all_tmux_sessions {
             if self.is_session_in_worktree(&tmux_session.name).await? {
@@ -164,7 +158,7 @@ impl SessionPlugin for WorktreePlugin {
             if let Ok(worktrees) = self.list_worktrees(&repo_root).await {
                 for (worktree_path, worktree_name) in worktrees {
                     // Check both the clean name and tmux-safe name for existing sessions
-                    let tmux_safe_name = self.get_tmux_safe_name(&worktree_name);
+                    let tmux_safe_name = self.get_backend_safe_name(&worktree_name);
                     if discovered_worktrees.contains(&worktree_name) ||
                        discovered_worktrees.contains(&tmux_safe_name) {
                         continue;
@@ -198,15 +192,15 @@ impl SessionPlugin for WorktreePlugin {
 
     async fn resolve(&self, session_name: &str, context: &SessionContext) -> Result<SessionMetadata> {
         // Check if session already exists (try both display name and tmux-safe name)
-        let tmux_safe_name = self.get_tmux_safe_name(session_name);
-        let session_exists = self.tmux.has_session(session_name).await ||
-                            self.tmux.has_session(&tmux_safe_name).await;
+        let tmux_safe_name = self.get_backend_safe_name(session_name);
+        let session_exists = self.backend.has_session(session_name).await ||
+                            self.backend.has_session(&tmux_safe_name).await;
 
         if session_exists {
             // Try to get session path using either display name or tmux-safe name
-            let session_path = match self.tmux.get_session_path(session_name).await? {
+            let session_path = match self.backend.get_session_path(session_name).await? {
                 Some(path) => Some(path),
-                None => self.tmux.get_session_path(&tmux_safe_name).await.ok().flatten(),
+                None => self.backend.get_session_path(&tmux_safe_name).await.ok().flatten(),
             };
 
             if let Some(session_path) = session_path {
@@ -264,25 +258,13 @@ impl SessionPlugin for WorktreePlugin {
             return Err(anyhow!("Worktree path does not exist: {}", worktree_path));
         }
 
-        // Use tmux-safe name for actual tmux operations
-        let tmux_session_name = self.get_tmux_safe_name(session_name);
+        let tmux_session_name = self.get_backend_safe_name(session_name);
 
-        if self.tmux.has_session(&tmux_session_name).await {
-            // Session exists, just switch
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(&tmux_session_name).await
-            } else {
-                self.tmux.attach_session(&tmux_session_name).await
-            }
+        if self.backend.has_session(&tmux_session_name).await {
+            self.backend.switch_session(&tmux_session_name).await
         } else {
-            // Create new session in worktree directory with tmux-safe name
-            self.tmux.new_session(&tmux_session_name, Some(worktree_path)).await?;
-
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(&tmux_session_name).await
-            } else {
-                self.tmux.attach_session(&tmux_session_name).await
-            }
+            self.backend.new_session(&tmux_session_name, Some(worktree_path)).await?;
+            self.backend.switch_session(&tmux_session_name).await
         }
     }
 
@@ -361,5 +343,9 @@ impl SessionPlugin for WorktreePlugin {
             "\x1b[0;34m●\x1b[0m - Active worktree session".to_string(),
             "\x1b[0;34m○\x1b[0m - Inactive worktree".to_string(),
         ]
+    }
+
+    async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
+        self.backend.kill_session(session_name).await
     }
 }

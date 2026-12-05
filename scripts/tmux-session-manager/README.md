@@ -1,6 +1,8 @@
-# Tmux Session Manager - Rust Rewrite
+# Mux Session Manager
 
-High-performance tmux session manager with a hybrid plugin system combining built-in plugins (for speed) with dynamic plugin loading (for extensibility).
+High-performance tmux and Rex session manager with a hybrid plugin system combining built-in plugins (for speed) with dynamic plugin loading (for extensibility).
+
+`mux-session-manager` is the current command. `tmux-session-manager` remains a compatibility command for existing tmux bindings.
 
 ## Features
 
@@ -43,13 +45,13 @@ cargo build --release && cp target/release/tmux-session-manager bin/
 
 ```bash
 # Interactive session selector
-./bin/tmux-session-manager
+./bin/mux-session-manager
 
 # Check system health  
-./bin/tmux-session-manager --doctor
+./bin/mux-session-manager --doctor
 
 # Show debug info
-./bin/tmux-session-manager --info
+./bin/mux-session-manager --info
 ```
 
 ## Build System
@@ -72,7 +74,8 @@ make watch          # Watch for changes and rebuild
 
 ### Core Components
 
-- **`core/tmux.rs`**: Async tmux API wrapper
+- **`core/backend.rs`**: Backend-neutral session API
+- **`core/tmux.rs`** / **`core/rex.rs`**: Async tmux and Rex API wrappers
 - **`core/session.rs`**: Session data structures  
 - **`core/ui.rs`**: FZF integration and interface
 - **`plugins/`**: Plugin system and implementations
@@ -84,7 +87,7 @@ make watch          # Watch for changes and rebuild
 - `active`: Currently active tmux sessions
 - `worktree`: Git worktree sessions  
 - `scratch`: Temporary/scratch sessions
-- `tmuxinator`: Tmuxinator configuration sessions
+- `tmuxinator`: Tmuxinator configuration sessions; Rex natively compiles supported YAML into sessions, windows, and panes
 
 **Dynamic Plugins** (runtime loading):
 - Drop `.so`/`.dylib` files in `~/.config/tmux-session-manager/plugins/`

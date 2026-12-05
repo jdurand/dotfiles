@@ -44,24 +44,18 @@ impl<'a> FzfInterface<'a> {
     }
 
     pub async fn show_session_selector(&mut self, context: &SessionContext) -> Result<FzfResult> {
-        let sessions = self.plugin_manager.discover_all_sessions(context).await?;
-
-        if sessions.is_empty() {
-            return Ok(FzfResult {
-                key: None,
-                selection: None,
-            });
-        }
-
-        let formatted_sessions: Vec<String> = sessions
-            .iter()
-            .map(|s| s.format_for_display())
-            .collect();
-
         if self.backend.kind() == BackendKind::Tmux && self.backend.is_inside() && !self.force_no_popup {
+            let sessions = self.plugin_manager.discover_all_sessions(context).await?;
+            if sessions.is_empty() {
+                return Ok(FzfResult { key: None, selection: None });
+            }
+            let formatted_sessions: Vec<String> = sessions.iter().map(|s| s.format_for_display()).collect();
             self.show_tmux_popup(formatted_sessions, context).await
         } else {
-            self.show_regular_fzf(formatted_sessions, context).await
+            // Rex layers start a terminal before this process runs. Start fzf
+            // immediately so that terminal displays its picker chrome while
+            // potentially slow backend and worktree discovery happens.
+            self.show_regular_fzf(context).await
         }
     }
 
@@ -135,7 +129,7 @@ impl<'a> FzfInterface<'a> {
         self.parse_fzf_result(&result)
     }
 
-    async fn show_regular_fzf(&mut self, sessions: Vec<String>, context: &SessionContext) -> Result<FzfResult> {
+    async fn show_regular_fzf(&mut self, context: &SessionContext) -> Result<FzfResult> {
         let title = self.build_title().await?;
         let preview_script = NamedTempFile::new()?;
         self.create_preview_script(&preview_script, context).await?;
@@ -178,12 +172,17 @@ impl<'a> FzfInterface<'a> {
             .stderr(Stdio::null())
             .spawn()?;
 
-        // Write sessions to stdin
+        // Discover only after fzf owns the terminal. fzf keeps reading this
+        // pipe while it renders, so candidates appear as soon as discovery
+        // completes instead of leaving the Rex floating terminal blank.
+        let sessions = self.plugin_manager.discover_all_sessions(context).await?;
+
+        // Write the completed candidate set to fzf's already-open input pipe.
         if let Some(stdin) = child.stdin.take() {
             let mut stdin = tokio::io::BufWriter::new(stdin);
             for session in &sessions {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(session.as_bytes()).await?;
+                let formatted = session.format_for_display();
+                stdin.write_all(formatted.as_bytes()).await?;
                 stdin.write_all(b"\n").await?;
             }
             stdin.flush().await?;

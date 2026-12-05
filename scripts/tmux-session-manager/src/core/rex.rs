@@ -114,9 +114,10 @@ impl SessionBackend for RexClient {
         for (index, item) in listed["sessions"].as_array().into_iter().flatten().enumerate() {
             let id = item["session_id"].as_str().unwrap_or_default().to_string();
             let label = item["label"].as_str().unwrap_or(&id).to_string();
-            let inspect = self.inspect(&id).await.ok();
-            let windows = inspect.as_ref().and_then(|v| v["windows"].as_array()).map_or(0, |w| w.len() as u32);
-            sessions.push(TmuxSession { id, name: label, last_attached: Utc::now() - Duration::seconds(index as i64), windows, attached: false, current_path: None });
+            // The picker does not need window counts while listing. Avoid an
+            // inspect request for every Rex session on each picker launch;
+            // previews fetch detailed session information on demand.
+            sessions.push(TmuxSession { id, name: label, last_attached: Utc::now() - Duration::seconds(index as i64), windows: 0, attached: false, current_path: None });
         }
         let current = current_id.as_ref().and_then(|id| sessions.iter().find(|session| &session.id == id).map(|session| session.name.clone()));
         let (active_sessions, scratch_sessions) = Self::categorize(&sessions, &current);

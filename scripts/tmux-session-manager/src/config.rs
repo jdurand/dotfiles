@@ -7,6 +7,7 @@ pub struct Config {
     pub preview_enabled: bool,
     pub plugin_dir: Option<PathBuf>,
     pub tmux_socket: Option<String>,
+    pub default_backend: Option<String>,
     pub ui_settings: UiSettings,
 }
 
@@ -24,6 +25,7 @@ impl Default for Config {
             preview_enabled: true,
             plugin_dir: None, // Will use default ~/.config/tmux-session-manager/plugins
             tmux_socket: None,
+            default_backend: None,
             ui_settings: UiSettings::default(),
         }
     }

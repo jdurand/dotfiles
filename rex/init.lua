@@ -36,7 +36,7 @@ rex.bind("ctrl+alt+p", "toggle_previous_session")
 local floating_tools = {
   session_manager = {
     label = "rex-float-session-manager",
-    command = { "tmux-session-manager", "--no-popup" },
+    command = { "mux-session-manager", "--no-popup" },
     bounds = { 0.20, 0.30, 0.60, 0.40 },
     persistent = false,
   },

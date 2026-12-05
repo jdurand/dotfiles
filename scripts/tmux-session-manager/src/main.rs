@@ -65,7 +65,9 @@ async fn main() -> Result<()> {
     let mut config = Config::load().await?;
 
     // Initialize components
-    let backend: Arc<dyn SessionBackend> = match matches.get_one::<String>("backend").map(String::as_str).unwrap_or("auto") {
+    let requested_backend = matches.get_one::<String>("backend").map(String::as_str).unwrap_or("auto");
+    let requested_backend = if requested_backend == "auto" { config.default_backend.as_deref().unwrap_or("auto") } else { requested_backend };
+    let backend: Arc<dyn SessionBackend> = match requested_backend {
         "tmux" => Arc::new(TmuxClient::new()),
         "rex" => Arc::new(RexClient::new()),
         _ if RexClient::new().is_inside() => Arc::new(RexClient::new()),

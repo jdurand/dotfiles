@@ -15,6 +15,12 @@ rex.bind("alt+shift+down", "session.next")
 
 local pane_directions = { left = true, right = true, up = true, down = true }
 local passthrough_programs = { nvim = true, vim = true, view = true, lazygit = true }
+local nvim_resize_sequences = {
+  left = "\27h",
+  down = "\27j",
+  up = "\27k",
+  right = "\27l",
+}
 
 rex.action{
   name = "focus_rex_pane",
@@ -27,15 +33,105 @@ rex.action{
   end,
 }
 
+rex.action{
+  name = "copy_mode_select",
+  title = "Enter Copy Mode and Select",
+  run = function()
+    rex.client.queue("pane.copy_mode.enter")
+    rex.client.queue("pane.copy_mode.select", { mode = "char" })
+  end,
+}
+
+local function contains_block(node, block_id)
+  if node.block_id == block_id then return true end
+  local split = node.split
+  return split and (contains_block(split.before, block_id) or contains_block(split.after, block_id))
+end
+
+local function first_block(node)
+  if node.block_id then return node.block_id end
+  return first_block(node.split.before)
+end
+
+local function nearest_split(node, block_id, direction)
+  if node.block_id == block_id then return nil end
+  local split = node.split
+  if not split then return nil end
+
+  local child = contains_block(split.before, block_id) and split.before or split.after
+  local nested = nearest_split(child, block_id, direction)
+  if nested then return nested end
+
+  if split.direction == direction then return split end
+end
+
+rex.action{
+  name = "resize_rex_pane",
+  title = "Resize Rex Pane",
+  args = { direction = "string" },
+  run = function(ctx, args)
+    if not pane_directions[args.direction] then error("invalid pane direction", 0) end
+
+    local view, err = rex.session.view{}
+    if err ~= nil then error(err, 0) end
+
+    local layout
+    for _, window in ipairs(view.windows) do
+      for _, layer in ipairs(window.layers) do
+        if contains_block(layer.layout, ctx.block_id) then
+          layout = layer.layout
+          break
+        end
+      end
+      if layout then break end
+    end
+    if not layout then return end
+
+    local horizontal = args.direction == "left" or args.direction == "right"
+    local split = nearest_split(layout, ctx.block_id, horizontal and "horizontal" or "vertical")
+    if not split then return end
+
+    local delta = (args.direction == "right" or args.direction == "down") and 0.05 or -0.05
+    local ratio = math.max(0.05, math.min(0.95, split.ratio + delta))
+    local _, resize_err = rex.session.resize_pane{
+      direction = split.direction,
+      before_block_id = first_block(split.before),
+      after_block_id = first_block(split.after),
+      ratio = ratio,
+    }
+    if resize_err ~= nil then error(resize_err, 0) end
+  end,
+}
+
+local function should_pass_through(ctx)
+  local process = rex.block.call("com.superlogical.terminal", "process", {
+    block_id = ctx.block_id,
+  })
+  local foreground = process and process.foreground
+  return foreground and passthrough_programs[foreground.name]
+end
+
 local function focus_pane_or_pass_through(direction)
   return function(ctx)
-    local process = rex.block.call("com.superlogical.terminal", "process", {
-      block_id = ctx.block_id,
-    })
-    local foreground = process and process.foreground
-    if foreground and passthrough_programs[foreground.name] then return false end
+    if should_pass_through(ctx) then return false end
 
     local _, err = rex.session.focus_direction{ direction = direction, wrap = false }
+    if err ~= nil then error(err, 0) end
+    return true
+  end
+end
+
+local function resize_pane_or_pass_through(direction)
+  return function(ctx)
+    if should_pass_through(ctx) then
+      local _, err = rex.block.call("com.superlogical.terminal", "write", {
+        block_id = ctx.block_id,
+        data = nvim_resize_sequences[direction],
+      })
+      if err ~= nil then error(err, 0) end
+      return true
+    end
+    local _, err = rex.invoke("resize_rex_pane", { direction = direction })
     if err ~= nil then error(err, 0) end
     return true
   end
@@ -46,8 +142,8 @@ rex.bind("ctrl+a>ctrl+a", "pane.send_key", { key = "ctrl+a" })
 rex.bind("ctrl+a>s", "session.switch")
 rex.bind("ctrl+a>z", "pane.zoom")
 rex.bind("ctrl+a>ctrl+f", "pane.zoom")
-rex.bind("ctrl+a>ctrl+l", "pane.send_key", { key = "ctrl+l" })
 rex.bind("ctrl+a>u", "pane.copy_mode.enter")
+rex.bind("ctrl+a>v", "copy_mode_select")
 rex.bind("ctrl+a>shift+,", "client.tab.previous")
 rex.bind("ctrl+a>shift+.", "client.tab.next")
 rex.bind("ctrl+a>ctrl+n", "session.next")
@@ -58,13 +154,17 @@ rex.bind("ctrl+a>h", "pane.split", { direction = "left" })
 rex.bind("ctrl+a>j", "pane.split", { direction = "down" })
 rex.bind("ctrl+a>k", "pane.split", { direction = "up" })
 rex.bind("ctrl+a>l", "pane.split", { direction = "right" })
+rex.bind("ctrl+a>ctrl+h", "pane.split", { direction = "left" })
+rex.bind("ctrl+a>ctrl+j", "pane.split", { direction = "down" })
+rex.bind("ctrl+a>ctrl+k", "pane.split", { direction = "up" })
+rex.bind("ctrl+a>ctrl+l", "pane.split", { direction = "right" })
 
 rex.bind("shift+cmd+r", "client.config.reload")
 rex.bind("f11", "client.window.fullscreen.toggle")
-rex.bind("alt+h", "pane.send_key", { key = "alt+h" })
-rex.bind("alt+j", "pane.send_key", { key = "alt+j" })
-rex.bind("alt+k", "pane.send_key", { key = "alt+k" })
-rex.bind("alt+l", "pane.send_key", { key = "alt+l" })
+rex.bind("alt+h", resize_pane_or_pass_through("left"))
+rex.bind("alt+j", resize_pane_or_pass_through("down"))
+rex.bind("alt+k", resize_pane_or_pass_through("up"))
+rex.bind("alt+l", resize_pane_or_pass_through("right"))
 rex.bind("alt+v", "pane.send_key", { key = "alt+v" })
 rex.bind("ctrl+i", "pane.send_key", { key = "alt+i" })
 rex.bind("ctrl+h", focus_pane_or_pass_through("left"))

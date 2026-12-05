@@ -1,18 +1,19 @@
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use std::path::Path;
+use std::sync::Arc;
 use tokio::process::Command;
 
-use crate::core::{session::{SessionContext, SessionItem, SessionMetadata}, tmux::TmuxClient};
+use crate::core::{backend::{BackendKind, SessionBackend}, session::{SessionContext, SessionItem, SessionMetadata}};
 use crate::plugins::SessionPlugin;
 
 pub struct TmuxinatorPlugin {
-    tmux: TmuxClient,
+    backend: Arc<dyn SessionBackend>,
     config_dirs: Vec<String>,
 }
 
 impl TmuxinatorPlugin {
-    pub fn new() -> Self {
+    pub fn new(backend: Arc<dyn SessionBackend>) -> Self {
         let mut config_dirs = Vec::new();
 
         // Default tmuxinator config locations (~/.tmuxinator and ~/.config/tmuxinator)
@@ -30,7 +31,7 @@ impl TmuxinatorPlugin {
         }
 
         Self {
-            tmux: TmuxClient::new(),
+            backend,
             config_dirs,
         }
     }
@@ -127,11 +128,11 @@ impl SessionPlugin for TmuxinatorPlugin {
     }
 
     fn dependencies(&self) -> Vec<&str> {
-        vec!["tmuxinator"]
+        if self.backend.kind() == BackendKind::Tmux { vec!["tmuxinator"] } else { self.backend.dependencies() }
     }
 
     async fn discover(&self, context: &SessionContext) -> Result<Vec<SessionItem>> {
-        if !self.is_tmuxinator_available().await {
+        if self.backend.kind() == BackendKind::Tmux && !self.is_tmuxinator_available().await {
             return Ok(Vec::new());
         }
 
@@ -180,7 +181,7 @@ impl SessionPlugin for TmuxinatorPlugin {
 
         for (config_name, config_path) in configs {
             if config_name == session_name {
-                let is_active = self.tmux.has_session(session_name).await;
+                let is_active = self.backend.has_session(session_name).await;
 
                 return Ok(SessionMetadata::new("tmuxinator".to_string())
                     .with_exists(is_active)
@@ -193,14 +194,13 @@ impl SessionPlugin for TmuxinatorPlugin {
     }
 
     async fn switch(&self, session_name: &str, metadata: &SessionMetadata) -> Result<()> {
-        if self.tmux.has_session(session_name).await {
+        if self.backend.has_session(session_name).await {
             // Session already exists, just switch to it
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(session_name).await
-            } else {
-                self.tmux.attach_session(session_name).await
-            }
+            self.backend.switch_session(session_name).await
         } else {
+            if self.backend.kind() == BackendKind::Rex {
+                return Err(anyhow!("Rex tmuxinator templates require the native workspace compiler"));
+            }
             // Start tmuxinator session (pass -p so configs from both ~/.tmuxinator
             // and ~/.config/tmuxinator work additively)
             let mut cmd = Command::new("tmuxinator");
@@ -216,15 +216,14 @@ impl SessionPlugin for TmuxinatorPlugin {
             }
 
             // Attach to the newly created session
-            if TmuxClient::is_inside_tmux() {
-                self.tmux.switch_client(session_name).await
-            } else {
-                self.tmux.attach_session(session_name).await
-            }
+            self.backend.switch_session(session_name).await
         }
     }
 
     async fn start(&self, session_name: &str, metadata: &SessionMetadata) -> Result<()> {
+        if self.backend.kind() == BackendKind::Rex {
+            return Err(anyhow!("Rex tmuxinator templates require the native workspace compiler"));
+        }
         // Start in background without attaching
         let mut cmd = Command::new("tmuxinator");
         cmd.arg("start").arg(session_name).arg("--detach");
@@ -267,7 +266,7 @@ impl SessionPlugin for TmuxinatorPlugin {
                 preview.push_str("\x1b[1;32mSession is currently active\x1b[0m\n");
 
                 // Try to show session info
-                if let Ok((windows, _)) = self.tmux.get_session_info(session_name).await {
+                if let Ok((windows, _)) = self.backend.get_session_info(session_name).await {
                     preview.push_str(&format!("Windows: {}\n", windows));
                 }
             } else {
@@ -284,5 +283,9 @@ impl SessionPlugin for TmuxinatorPlugin {
         vec![
             "\x1b[0;90m●\x1b[0m - Tmuxinator config".to_string(),
         ]
+    }
+
+    async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
+        self.backend.kill_session(session_name).await
     }
 }

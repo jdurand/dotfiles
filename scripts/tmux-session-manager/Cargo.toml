@@ -1,13 +1,20 @@
 [package]
-name = "tmux-session-manager"
+name = "mux-session-manager"
 version = "0.1.0"
 edition = "2021"
 authors = ["Jim Durand <hello@jdurand.com>"]
-description = "High-performance tmux session manager with plugin system"
+description = "High-performance terminal multiplexer session manager"
+
+[[bin]]
+name = "mux-session-manager"
+path = "src/main.rs"
 
 [[bin]]
 name = "tmux-session-manager"
 path = "src/main.rs"
+
+[lib]
+name = "tmux_session_manager"
 
 [dependencies]
 tokio = { version = "1.0", features = ["full"] }
@@ -24,6 +31,7 @@ libloading = "0.8"
 lazy_static = "1.4"
 async-trait = "0.1"
 tempfile = "3.0"
+serde_yml = "0.0.12"
 
 [dependencies.uuid]
 version = "1.0"

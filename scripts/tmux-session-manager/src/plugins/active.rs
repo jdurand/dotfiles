@@ -1,21 +1,17 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use crate::core::{
-    session::{is_floating_session, SessionContext, SessionItem, SessionMetadata},
-    tmux::TmuxClient,
-};
+use std::sync::Arc;
+use crate::core::{backend::SessionBackend, session::{is_floating_session, SessionContext, SessionItem, SessionMetadata}};
 use crate::plugins::SessionPlugin;
 
 pub struct ActivePlugin {
-    tmux: TmuxClient,
+    backend: Arc<dyn SessionBackend>,
 }
 
 impl ActivePlugin {
-    pub fn new() -> Self {
-        Self {
-            tmux: TmuxClient::new(),
-        }
+    pub fn new(backend: Arc<dyn SessionBackend>) -> Self {
+        Self { backend }
     }
 }
 
@@ -34,7 +30,7 @@ impl SessionPlugin for ActivePlugin {
     }
 
     fn dependencies(&self) -> Vec<&str> {
-        vec!["tmux"]
+        self.backend.dependencies()
     }
 
     async fn discover(&self, context: &SessionContext) -> Result<Vec<SessionItem>> {
@@ -82,8 +78,8 @@ impl SessionPlugin for ActivePlugin {
     }
 
     async fn resolve(&self, session_name: &str, _context: &SessionContext) -> Result<SessionMetadata> {
-        if self.tmux.has_session(session_name).await {
-            let session_path = self.tmux.get_session_path(session_name).await?;
+        if self.backend.has_session(session_name).await {
+            let session_path = self.backend.get_session_path(session_name).await?;
 
             let mut metadata = SessionMetadata::new("active".to_string())
                 .with_exists(true);
@@ -125,8 +121,8 @@ impl SessionPlugin for ActivePlugin {
         if is_active || is_current {
             // Additional check: if it's a worktree session, let the worktree plugin handle it
             // We can do a quick check by seeing if the session path has a .git file (worktree indicator)
-            if self.tmux.has_session(session_name).await {
-                if let Ok(Some(path)) = self.tmux.get_session_path(session_name).await {
+            if self.backend.has_session(session_name).await {
+                if let Ok(Some(path)) = self.backend.get_session_path(session_name).await {
                     let git_file = std::path::Path::new(&path).join(".git");
                     if git_file.is_file() {
                         // This is a worktree, let the worktree plugin handle it
@@ -141,11 +137,7 @@ impl SessionPlugin for ActivePlugin {
     }
 
     async fn switch(&self, session_name: &str, _metadata: &SessionMetadata) -> Result<()> {
-        if TmuxClient::is_inside_tmux() {
-            self.tmux.switch_client(session_name).await
-        } else {
-            self.tmux.attach_session(session_name).await
-        }
+        self.backend.switch_session(session_name).await
     }
 
     async fn preview(&self, session_name: &str, metadata: &SessionMetadata) -> Result<String> {
@@ -157,7 +149,7 @@ impl SessionPlugin for ActivePlugin {
         }
 
         // Get session info
-        let (windows, _attached) = self.tmux.get_session_info(session_name).await?;
+        let (windows, _attached) = self.backend.get_session_info(session_name).await?;
 
         let mut preview = format!(
             "\x1b[1;32m● {}\x1b[0m (\x1b[1;33m{} windows\x1b[0m)\n",
@@ -166,7 +158,7 @@ impl SessionPlugin for ActivePlugin {
         preview.push_str("\x1b[0;90m────────────────────────────────────────\x1b[0m\n");
 
         // Try to capture pane content
-        match self.tmux.capture_pane(session_name).await {
+        match self.backend.capture_session(session_name).await {
             Ok(content) => preview.push_str(&content),
             Err(_) => {
                 preview.push_str("\x1b[0;31mCould not capture session content\x1b[0m\n");
@@ -182,5 +174,9 @@ impl SessionPlugin for ActivePlugin {
             "\x1b[1;32m●\x1b[0m - Active session".to_string(),
             "\x1b[1;32m→\x1b[0m - Current session".to_string(),
         ]
+    }
+
+    async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
+        self.backend.kill_session(session_name).await
     }
 }

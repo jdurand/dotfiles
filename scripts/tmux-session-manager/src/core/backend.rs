@@ -2,6 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::core::session::SessionContext;
+use crate::core::tmuxinator_config::TmuxinatorProject;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
@@ -33,6 +34,9 @@ pub trait SessionBackend: Send + Sync {
     async fn rename_session(&self, session: &str, label: &str) -> Result<()>;
     async fn capture_session(&self, session: &str) -> Result<String>;
     async fn get_session_info(&self, session: &str) -> Result<(u32, bool)>;
+    async fn create_project(&self, _project: &TmuxinatorProject) -> Result<()> {
+        Err(anyhow::anyhow!("{} does not support native project creation", self.kind().as_str()))
+    }
 
     fn sanitize_session_name(&self, name: &str) -> String {
         name.trim_start_matches('.').to_string()

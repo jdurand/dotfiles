@@ -87,19 +87,41 @@ local function floating_tool_in_active_window(ctx, label)
   end
 end
 
-local function current_directory(ctx)
-  local terminal = rex.block.call("com.superlogical.terminal", "pwd", {
-    block_id = ctx.block_id,
-  })
-  local pwd = terminal and terminal.pwd
-  if not pwd then return nil end
+local function active_tiled_block(ctx)
+  local view, err = rex.session.view{}
+  if err ~= nil then error(err, 0) end
 
-  local path = pwd:gsub("^file://", "")
-  return (path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+  for _, window in ipairs(view.windows) do
+    if window.window_id == view.active_window_id then
+      for _, layer in ipairs(window.layers) do
+        if layer.kind == "tiled" then
+          for _, block in ipairs(layer.blocks) do
+            if block.block_id == window.focused_block_id then
+              return block.block_id
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return ctx.block_id
+end
+
+local function active_directory(ctx)
+  local terminal = rex.block.call("com.superlogical.terminal", "process", {
+    block_id = active_tiled_block(ctx),
+  })
+  if not terminal then return nil end
+
+  -- `pwd` is optional OSC-7 state and is not emitted by every shell. Rex's
+  -- process inspection gives the actual working directory instead.
+  return (terminal.foreground and terminal.foreground.cwd)
+    or (terminal.child and terminal.child.cwd)
 end
 
 local function new_floating_tool(ctx, tool)
-  local options = { cwd = current_directory(ctx) }
+  local options = { cwd = active_directory(ctx) }
   if tool.command then
     options.command = tool.command
   elseif tool.label == floating_tools.assistant.label then

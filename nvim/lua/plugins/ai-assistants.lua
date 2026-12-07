@@ -1,6 +1,7 @@
 local tnoremap = require('user.keymaps.bind').tnoremap
 local rex_navigation = require('user.rex_navigation')
 local terminal_ai_agent_jobs = {}
+local rex_ai_agent_blocks = {}
 
 local function get_project_root()
   local bufnr = vim.api.nvim_get_current_buf()
@@ -15,7 +16,7 @@ local function get_project_root()
 end
 
 local function get_env_from_tmux(name)
-  if not vim.env.TMUX then return nil end
+  if rex_navigation.in_rex() or not vim.env.TMUX then return nil end
 
   local value = vim.fn.system({ 'tmux', 'show-environment', '-g', name })
   if vim.v.shell_error ~= 0 then return nil end
@@ -52,19 +53,53 @@ local function preferred_ai_agent_args()
   return vim.trim(args)
 end
 
-local function ai_agent_split_args()
+local function ai_agent_split_is_wide()
   local width = vim.api.nvim_win_get_width(0)
   local height = vim.api.nvim_win_get_height(0)
+  return width / height > 2.4
+end
 
-  if width / height > 2.4 then
-    return { '--width', '30' }
-  end
+local function ai_agent_split_args()
+  return ai_agent_split_is_wide() and { '--width', '30' } or { '--height', '40' }
+end
 
-  return { '--height', '40' }
+local function rex_split_args(root)
+  local wide = ai_agent_split_is_wide()
+  return {
+    'rex', 'split', '-b', vim.env.REX_BLOCK, '-c', root,
+    '--split', wide and 'right' or 'below', '--ratio', wide and '30' or '40',
+  }
 end
 
 local function ai_agent_tag(root, agent)
   return 'nvim-ai-agent:' .. agent .. ':' .. root
+end
+
+local function open_rex_ai_agent(command, root, tag)
+  if vim.fn.executable('rex') ~= 1 then
+    vim.notify('Cannot open AI agent: rex is not on PATH', vim.log.levels.ERROR)
+    return
+  end
+
+  local block = rex_ai_agent_blocks[tag]
+  if block and vim.system({ 'rex', 'focus', block }):wait().code == 0 then return end
+  rex_ai_agent_blocks[tag] = nil
+
+  local result = vim.system(vim.list_extend(rex_split_args(root), {
+    '--json', '--', '/bin/sh', '-c', command,
+  }), { text = true }):wait()
+  if result.code ~= 0 then
+    vim.notify('Could not open AI agent in Rex: ' .. vim.trim(result.stderr), vim.log.levels.ERROR)
+    return
+  end
+
+  local ok, pane = pcall(vim.json.decode, result.stdout)
+  local block_id = ok and type(pane) == 'table' and pane.block_ids and pane.block_ids[1]
+  if type(block_id) == 'string' then
+    rex_ai_agent_blocks[tag] = block_id
+  else
+    vim.notify('Rex did not return an AI agent pane ID', vim.log.levels.WARN)
+  end
 end
 
 local function map_ai_terminal_navigation(buffer)
@@ -83,6 +118,11 @@ local function open_terminal_ai_agent(command, agent)
   local root = get_project_root()
   local command_with_error_pause = command
     .. [[; status=$?; if [ "$status" -ne 0 ]; then printf '\nAI agent exited with status %s.\nPress Enter to close...' "$status"; read -r _; fi]]
+
+  if rex_navigation.in_rex() then
+    open_rex_ai_agent(command_with_error_pause, root, ai_agent_tag(root, agent))
+    return
+  end
 
   if vim.env.TMUX then
     local tmux_command = { 'tmux-run', '--tag', ai_agent_tag(root, agent) }
@@ -164,6 +204,26 @@ local function find_ai_agent_tmux_pane(root, agent)
 end
 
 local function paste_into_terminal_agent(text, root, agent, success_message)
+  if rex_navigation.in_rex() then
+    local block = rex_ai_agent_blocks[ai_agent_tag(root, agent)]
+    if not block then
+      vim.notify('No AI agent opened by <leader>ac for this project', vim.log.levels.WARN)
+      return
+    end
+
+    local result = vim.system({ 'rex', 'send', '-b', block }, {
+      stdin = '\27[200~' .. text .. '\27[201~',
+      text = true,
+    }):wait()
+    if result.code ~= 0 then
+      vim.notify('Could not paste into the Rex AI agent: ' .. vim.trim(result.stderr), vim.log.levels.ERROR)
+      return
+    end
+
+    vim.notify(success_message)
+    return
+  end
+
   if vim.env.TMUX then
     local pane_id = find_ai_agent_tmux_pane(root, agent)
     if not pane_id then
@@ -501,21 +561,14 @@ return {
             -- external_terminal_cmd = "kitty -e %s",
             -- external_terminal_cmd = "ghostty-run %s",
             external_terminal_cmd = function(cmd)
-              -- Get current Neovim window dimensions
-              local width = vim.api.nvim_win_get_width(0)
-              local height = vim.api.nvim_win_get_height(0)
-
-              -- Debug: Show dimensions and aspect ratio
-              local aspect_ratio = width / height
-              vim.notify(string.format("Neovim window: %d cols × %d rows (ratio: %.2f)", width, height, aspect_ratio), vim.log.levels.DEBUG)
-
-              -- Choose split direction based on window aspect ratio
-              -- Typical terminal is ~2:1 aspect ratio (80 cols × 40 rows)
-              if aspect_ratio > 2.4 then
-                return "tmux-run --width 30 " .. cmd .. claude_options -- Horizontal split for wider windows
-              else
-                return "tmux-run --height 40 " .. cmd .. claude_options -- Vertical split for taller windows
+              if rex_navigation.in_rex() then
+                return vim.list_extend(rex_split_args(get_project_root()), {
+                  '--wait', '--env', 'ENABLE_IDE_INTEGRATION', '--env', 'FORCE_CODE_TERMINAL',
+                  '--env', 'CLAUDE_CODE_SSE_PORT', '--', '/bin/sh', '-c', 'exec ' .. cmd .. claude_options,
+                })
               end
+
+              return 'tmux-run ' .. table.concat(ai_agent_split_args(), ' ') .. ' ' .. cmd .. claude_options
             end
           },
         },

@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::Value;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration as StdDuration;
@@ -19,6 +20,52 @@ const REX_FALLBACK: &str = "/Applications/Rex.app/Contents/Helpers/Rex Server.re
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RemoteSessionCache {
     sessions: Vec<TmuxSession>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LocalSessionSwitch {
+    host_id: String,
+    client: Option<String>,
+    from: String,
+    to: String,
+}
+
+impl LocalSessionSwitch {
+    fn path() -> Option<PathBuf> {
+        Some(RexClient::cache_dir()?.join("rex-last-switch.json"))
+    }
+
+    fn load() -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::path()?).ok()?).ok()
+    }
+
+    fn save(&self) -> Result<()> {
+        let path = Self::path().ok_or_else(|| anyhow!("No Rex cache directory"))?;
+        let dir = path.parent().ok_or_else(|| anyhow!("No Rex cache parent directory"))?;
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.flush()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    fn previous_session<'a>(
+        &self,
+        host_id: Option<&str>,
+        client: Option<&str>,
+        current_id: Option<&str>,
+        sessions: &'a [TmuxSession],
+    ) -> Option<&'a str> {
+        if host_id != Some(self.host_id.as_str()) || client != self.client.as_deref()
+            || current_id != Some(self.to.as_str()) || self.from == self.to
+        {
+            return None;
+        }
+        sessions.iter()
+            .find(|session| session.id == self.from && !is_floating_session(&session.name))
+            .map(|session| session.name.as_str())
+    }
 }
 
 pub struct RexClient {
@@ -107,12 +154,16 @@ impl RexClient {
         }).collect())
     }
 
-    fn remote_cache_path() -> Option<PathBuf> {
+    fn cache_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| dirs::cache_dir())
             .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
-            .map(|dir| dir.join("mux-session-manager").join("rex-remotes.json"))
+            .map(|dir| dir.join("mux-session-manager"))
+    }
+
+    fn remote_cache_path() -> Option<PathBuf> {
+        Some(Self::cache_dir()?.join("rex-remotes.json"))
     }
 
     fn cached_sessions(&self) -> Vec<TmuxSession> {
@@ -194,8 +245,9 @@ impl RexClient {
     }
 
     async fn select_client(&self, session_id: &str) -> Result<()> {
-        let current_session = self.json(&["whoami", "--json"]).await?["session_id"].as_str().map(str::to_string);
-        let clients = if let Some(current_session) = current_session.as_deref() {
+        let whoami = self.json(&["whoami", "--json"]).await?;
+        let current_session = whoami["session_id"].as_str();
+        let clients = if let Some(current_session) = current_session {
             self.json(&["client", "ls", "-s", current_session, "--all", "--json"]).await?
         } else { self.json(&["client", "ls", "--all", "--json"]).await? };
         let requested = std::env::var("REX_CLIENT").ok();
@@ -205,6 +257,17 @@ impl RexClient {
         }).ok_or_else(|| anyhow!("No local Rex app client is attached to this session; set REX_CLIENT to select one"))?;
         let client_id = app["client_id"].as_str().ok_or_else(|| anyhow!("Rex app client has no ID"))?;
         self.output(&["-C", client_id, "do", "session.select", "--args", &format!(r#"{{"session_id":"{}"}}"#, session_id)]).await?;
+        if let (Some(from), Some(host_id)) = (current_session, whoami["host_id"].as_str()) {
+            if from != session_id {
+                // Cache failure must not turn a successful switch into an error.
+                let _ = LocalSessionSwitch {
+                    host_id: host_id.to_string(),
+                    client: requested,
+                    from: from.to_string(),
+                    to: session_id.to_string(),
+                }.save();
+            }
+        }
         Ok(())
     }
 
@@ -254,7 +317,16 @@ impl SessionBackend for RexClient {
         }
         let current = current_id.as_ref().and_then(|id| sessions.iter().find(|session| &session.id == id).map(|session| session.name.clone()));
         let (active_sessions, scratch_sessions) = Self::categorize(&sessions, &current);
+        let previous_session = LocalSessionSwitch::load().and_then(|last_switch| {
+            last_switch.previous_session(
+                whoami["host_id"].as_str(),
+                std::env::var("REX_CLIENT").ok().as_deref(),
+                current_id.as_deref(),
+                &sessions,
+            ).map(str::to_string)
+        });
         Ok(SessionContext::new().with_backend("rex").with_current_session(current).with_current_session_id(current_id)
+            .with_previous_session(previous_session)
             .with_active_sessions(active_sessions).with_scratch_sessions(scratch_sessions).with_all_tmux_sessions(sessions))
     }
 
@@ -325,4 +397,38 @@ impl SessionBackend for RexClient {
         Ok(())
     }
     fn sanitize_session_name(&self, name: &str) -> String { name.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_session_must_match_the_current_switch_and_still_exist() {
+        let last_switch = LocalSessionSwitch {
+            host_id: "local".into(),
+            client: Some("app".into()),
+            from: "session:a".into(),
+            to: "session:b".into(),
+        };
+        let sessions = [TmuxSession {
+            id: "session:a".into(),
+            name: "renamed".into(),
+            last_attached: Utc::now(),
+            windows: 1,
+            attached: false,
+            current_path: None,
+        }];
+        let mut scratch = sessions.clone();
+        scratch[0].name = "quick-terminal".into();
+        let previous = |current, sessions| {
+            last_switch.previous_session(Some("local"), Some("app"), Some(current), sessions)
+        };
+
+        assert_eq!(previous("session:b", &sessions), Some("renamed"));
+        assert_eq!(previous("session:c", &sessions), None);
+        assert_eq!(previous("session:b", &[]), None);
+        assert_eq!(last_switch.previous_session(Some("local"), None, Some("session:b"), &sessions), None);
+        assert_eq!(previous("session:b", &scratch), None);
+    }
 }

@@ -4,6 +4,13 @@ High-performance tmux and Rex session manager with a hybrid plugin system combin
 
 `mux-session-manager` is the current command. `tmux-session-manager` remains a compatibility command for existing tmux bindings.
 
+## Rex previous session
+
+After you switch between local Rex sessions with Mux, the picker stars the
+session you just left and puts it first. Mux stores the switch by session ID,
+so renaming the previous session does not lose its place. Rex does not expose
+read-only focus history, so Mux cannot track switches made outside the picker.
+
 ## Rex remotes
 
 When using the Rex backend, configure remote Rex hosts in

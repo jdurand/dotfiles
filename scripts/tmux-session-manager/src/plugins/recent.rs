@@ -13,6 +13,15 @@ impl RecentPlugin {
     pub fn new(backend: Arc<dyn SessionBackend>) -> Self {
         Self { backend }
     }
+
+    fn recent_session(context: &SessionContext) -> Option<&str> {
+        let recent = if context.backend == "rex" {
+            context.previous_session.as_deref()
+        } else {
+            context.active_sessions.first().map(String::as_str)
+        }?;
+        (context.current_session.as_deref() != Some(recent)).then_some(recent)
+    }
 }
 
 #[async_trait]
@@ -36,20 +45,12 @@ impl SessionPlugin for RecentPlugin {
     async fn discover(&self, context: &SessionContext) -> Result<Vec<SessionItem>> {
         let mut sessions = Vec::new();
 
-        // Find the most recent non-current session
-        if let Some(most_recent) = context.active_sessions.first() {
-            // Skip if it's the current session (active plugin will handle it)
-            if let Some(current) = &context.current_session {
-                if most_recent == current {
-                    return Ok(sessions);
-                }
-            }
-
+        if let Some(most_recent) = Self::recent_session(context) {
             let metadata = SessionMetadata::new("recent".to_string())
                 .with_exists(true);
 
             let session_item = SessionItem::new(
-                most_recent.clone(),
+                most_recent.to_string(),
                 "recent".to_string(),
                 self.priority(),
                 metadata,
@@ -79,12 +80,7 @@ impl SessionPlugin for RecentPlugin {
     }
 
     async fn can_handle(&self, session_name: &str, context: &SessionContext) -> bool {
-        // The recent plugin only handles the most recent non-current session
-        if let Some(most_recent) = context.active_sessions.first() {
-            session_name == most_recent
-        } else {
-            false
-        }
+        Self::recent_session(context) == Some(session_name)
     }
 
     async fn switch(&self, session_name: &str, _metadata: &SessionMetadata) -> Result<()> {
@@ -128,5 +124,27 @@ impl SessionPlugin for RecentPlugin {
 
     async fn kill(&self, session_name: &str, _context: &SessionContext) -> Result<()> {
         self.backend.kill_session(session_name).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::rex::RexClient;
+
+    #[tokio::test]
+    async fn rex_stars_the_recorded_previous_session_instead_of_the_first_listed() {
+        let plugin = RecentPlugin::new(Arc::new(RexClient::new()));
+        let context = SessionContext::new()
+            .with_backend("rex")
+            .with_current_session(Some("current".into()))
+            .with_active_sessions(vec!["oldest".into(), "previous".into()]);
+        assert!(plugin.discover(&context).await.unwrap().is_empty());
+
+        let context = context.with_previous_session(Some("previous".into()));
+        let rows = plugin.discover(&context).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "previous");
+        assert_eq!(rows[0].priority, 0);
     }
 }

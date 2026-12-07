@@ -35,6 +35,7 @@ pub struct SessionContext {
     pub active_sessions: Vec<String>,
     pub scratch_sessions: Vec<String>,
     pub all_tmux_sessions: Vec<TmuxSession>,
+    pub previous_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +174,7 @@ impl SessionContext {
             active_sessions: Vec::new(),
             scratch_sessions: Vec::new(),
             all_tmux_sessions: Vec::new(),
+            previous_session: None,
         }
     }
 
@@ -188,6 +190,11 @@ impl SessionContext {
 
     pub fn with_current_session_id(mut self, id: Option<String>) -> Self {
         self.current_session_id = id;
+        self
+    }
+
+    pub fn with_previous_session(mut self, session: Option<String>) -> Self {
+        self.previous_session = session;
         self
     }
 

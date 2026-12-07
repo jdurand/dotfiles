@@ -22,6 +22,19 @@ and branding files while leaving theme-managed directories local.
 It also configures the Apple MTP keyboard with `kanata` to send Escape
 when Caps Lock is tapped and Control when it is held.
 
+## Terminal shortcut
+
+Cmd+Backtick in AeroSpace switches to workspace `T` and opens Rex if its macOS
+app is available, then tries Ghostty, then Terminal.app. On Omarchy/Hyprland,
+Super+Backtick prefers Ghostty, then uses `xdg-terminal-exec`, `$TERMINAL` (an
+executable name or path), or `x-terminal-emulator`. The Linux Rex server does
+not affect this choice.
+
+To override the order per machine, set `DOTFILES_TERMINAL` to a shell command in
+the desktop session's environment. On macOS, for example, run
+`launchctl setenv DOTFILES_TERMINAL 'open -a iTerm'` and restart AeroSpace. On
+Linux, set it in the environment that starts Hyprland (for example, to `kitty`).
+
 ## Themes
 
 The selected local palette lives in `themes/current`. Use the theme command to

@@ -18,21 +18,24 @@ hl.unbind("F9")
 
 o.bind("SUPER + SUPER_L", "Launch apps", "omarchy-menu toggle apps", { release = true })
 o.bind("SUPER + O", "Omarchy menu", "omarchy-menu toggle root")
-o.bind("SUPER + code:49", "Ghostty terminal", function()
-  for _, window in ipairs(hl.get_windows()) do
-    if window.class == "com.mitchellh.ghostty" then
-      hl.dispatch(hl.dsp.focus({ window = "address:" .. window.address }))
-      return
+o.bind("SUPER + code:49", "Open terminal", function()
+  if (os.getenv("DOTFILES_TERMINAL") or "") == "" then
+    for _, window in ipairs(hl.get_windows()) do
+      if window.class == "com.mitchellh.ghostty" then
+        hl.dispatch(hl.dsp.focus({ window = "address:" .. window.address }))
+        return
+      end
     end
   end
 
   local monitor = hl.get_active_monitor()
+  local launch = o.launch('/bin/sh "$HOME/.dotfiles/bin/launch-terminal"')
   o.workspaces.focus(1)()
   if monitor then
     local id = o.workspaces.workspace_id(monitor, 1)
-    hl.exec_cmd(o.launch("ghostty"), { workspace = tostring(id) })
+    hl.exec_cmd(launch, { workspace = tostring(id) })
   else
-    hl.exec_cmd(o.launch("ghostty"))
+    hl.exec_cmd(launch)
   end
 end)
 o.bind("CTRL + code:49", "Toggle quick terminal", "~/.config/hypr/toggle-quick-terminal.sh")

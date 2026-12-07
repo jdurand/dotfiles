@@ -98,7 +98,7 @@ cmd-g = 'workspace G'
 cmd-e = 'workspace E'
 cmd-m = 'workspace M'
 cmd-y = 'workspace Y'
-cmd-backtick = ['workspace T', 'exec-and-forget open -a ghostty']
+cmd-backtick = ['workspace T', 'exec-and-forget /bin/sh "$HOME/.dotfiles/bin/launch-terminal"']
 
 # Move to workspace
 cmd-shift-1 = 'move-node-to-workspace --focus-follows-window 1'
@@ -198,6 +198,11 @@ run = 'layout floating'
 
 [[on-window-detected]]
 if.app-id = 'com.glean.desktop'
+run = 'layout floating'
+
+[[on-window-detected]]
+if.app-id = 'com.superlogical.rex'
+if.window-title-regex-substring = 'settings'
 run = 'layout floating'
 
 # Windows without title
@@ -320,6 +325,10 @@ run = ['layout tiling', 'move-node-to-workspace R']
 # Workspace T - Terminal
 [[on-window-detected]]
 if.app-id = 'com.mitchellh.ghostty'
+run = ['layout tiling', 'move-node-to-workspace T']
+
+[[on-window-detected]]
+if.app-id = 'com.superlogical.rex'
 run = ['layout tiling', 'move-node-to-workspace T']
 
 # Workspace M - Music

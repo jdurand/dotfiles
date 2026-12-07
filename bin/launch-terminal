@@ -1,0 +1,32 @@
+#!/bin/sh
+
+if [ -n "${DOTFILES_TERMINAL:-}" ]; then
+  exec /bin/sh -c "$DOTFILES_TERMINAL"
+fi
+
+case $(uname -s) in
+  Darwin)
+    # Look for GUI app bundles via Launch Services, not the Rex server CLI.
+    open -b com.superlogical.rex 2>/dev/null && exit 0
+    open -b com.mitchellh.ghostty 2>/dev/null && exit 0
+    exec open -b com.apple.Terminal
+    ;;
+  Linux)
+    # Linux has the Rex server, but no Rex desktop app.
+    if command -v ghostty >/dev/null 2>&1; then
+      exec ghostty
+    fi
+    if command -v xdg-terminal-exec >/dev/null 2>&1; then
+      xdg-terminal-exec && exit 0
+    fi
+    if [ -n "${TERMINAL:-}" ] && command -v "$TERMINAL" >/dev/null 2>&1; then
+      exec "$TERMINAL"
+    fi
+    if command -v x-terminal-emulator >/dev/null 2>&1; then
+      exec x-terminal-emulator
+    fi
+    ;;
+esac
+
+printf '%s\n' 'No terminal launcher found; set DOTFILES_TERMINAL to a launch command.' >&2
+exit 1

@@ -5,9 +5,12 @@ for _, keys in ipairs({
   "SUPER + SPACE", "SUPER + SHIFT + comma", "SUPER + code:20",
   "SUPER + code:21", "SUPER + SHIFT + code:20", "SUPER + L",
   "SUPER + CTRL + L", "SUPER + CTRL + H", "SUPER + CTRL + K",
-  "SUPER + F", "SUPER + grave", "SUPER + SLASH", "SUPER + SHIFT + B",
-  "SUPER + SHIFT + E", "SUPER + SHIFT + G", "SUPER + SHIFT + Y",
-  "SUPER + SHIFT + SLASH", "SUPER + SHIFT + CTRL + G",
+  "SUPER + F", "SUPER + grave", "SUPER + code:49", "SUPER + SHIFT + code:49",
+  "SUPER + SLASH", "SUPER + SHIFT + B", "SUPER + SHIFT + E",
+  "SUPER + SHIFT + G", "SUPER + SHIFT + Y", "SUPER + SHIFT + SLASH",
+  "SUPER + SHIFT + CTRL + G", "SUPER + M", "SUPER + A",
+  "SUPER + ALT + K", "SUPER + ALT + L",
+  "ALT + SPACE", "ALT + Alt_R", "ISO_Level3_Shift",
 }) do
   hl.unbind(keys)
 end
@@ -15,8 +18,24 @@ hl.unbind("F9")
 
 o.bind("SUPER + SUPER_L", "Launch apps", "omarchy-menu toggle apps", { release = true })
 o.bind("SUPER + O", "Omarchy menu", "omarchy-menu toggle root")
-o.bind("SUPER + GRAVE", "Ghostty terminal", { launch = "ghostty", focus = "com\\.mitchellh\\.ghostty$" })
-o.bind("CTRL + GRAVE", "Toggle quick terminal", "~/.config/hypr/toggle-quick-terminal.sh")
+o.bind("SUPER + code:49", "Ghostty terminal", function()
+  for _, window in ipairs(hl.get_windows()) do
+    if window.class == "com.mitchellh.ghostty" then
+      hl.dispatch(hl.dsp.focus({ window = "address:" .. window.address }))
+      return
+    end
+  end
+
+  local monitor = hl.get_active_monitor()
+  o.workspaces.focus(1)()
+  if monitor then
+    local id = o.workspaces.workspace_id(monitor, 1)
+    hl.exec_cmd(o.launch("ghostty"), { workspace = tostring(id) })
+  else
+    hl.exec_cmd(o.launch("ghostty"))
+  end
+end)
+o.bind("CTRL + code:49", "Toggle quick terminal", "~/.config/hypr/toggle-quick-terminal.sh")
 o.bind("SUPER + BACKSPACE", "Close window", hl.dsp.window.close())
 o.bind("SUPER + F", "Cycle fullscreen (maximize/full/normal)", "hypr-fullscreen-cycle")
 o.bind("SUPER + comma", "Toggle floating/tiling", hl.dsp.window.float({ action = "toggle" }))

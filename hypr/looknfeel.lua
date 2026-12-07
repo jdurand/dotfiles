@@ -10,6 +10,7 @@ hl.config({
   },
   decoration = {
     rounding = 16,
+    dim_special = 0,
     blur = {
       enabled = true,
       brightness = 0.8,
@@ -21,3 +22,12 @@ hl.config({
     direction = "right",
   },
 })
+
+-- Keep special workspaces (quick terminal, Gemini) from using Omarchy's Quake-console slide.
+hl.animation({ leaf = "specialWorkspaceIn", enabled = false })
+hl.animation({ leaf = "specialWorkspaceOut", enabled = false })
+
+-- Opt another application in to Omarchy's standard transparency.
+-- Find its class with: hyprctl clients
+-- o.transparent_window("my-app")
+-- o.transparent_window("my-app", "0.9 0.85") -- Custom active/inactive opacity.

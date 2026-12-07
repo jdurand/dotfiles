@@ -192,6 +192,29 @@ EOF
   [ "$opencode_reloaded" -eq 1 ]
 }
 
+update_rex() {
+  command -v rex >/dev/null 2>&1 || return 1
+  [ -r "$themes_dir/$theme/rex" ] || return 1
+  IFS= read -r rex_theme < "$themes_dir/$theme/rex" || return 1
+  [ -n "$rex_theme" ] || return 1
+
+  rex_client=${REX_CLIENT:-}
+  if [ -z "$rex_client" ]; then
+    command -v jq >/dev/null 2>&1 || return 1
+    rex_clients=$(rex --autostart=false client ls -s "$REX_BLOCK" --json) || return 1
+    rex_client=$(printf '%s\n' "$rex_clients" | jq -er '
+      [.clients[] | select(.info.kind == "app" and .connection_state == "connected")
+        | .client_id] | select(length == 1) | .[0]
+    ') || {
+      printf 'Could not identify one Rex app for this session; set REX_CLIENT to select it.\n' >&2
+      return 1
+    }
+  fi
+
+  rex --autostart=false -C "$rex_client" do client.theme.change -s "$REX_BLOCK" \
+    "name=$rex_theme" >/dev/null
+}
+
 case "${1:-}" in
   '')
     if ! command -v fzf >/dev/null 2>&1; then
@@ -302,5 +325,14 @@ else
   opencode_status='OpenCode will use it on next launch.'
 fi
 
-printf 'Theme set to %s. %s %s %s\n' \
-  "$theme" "$neovim_status" "$ghostty_status" "$opencode_status"
+rex_status=
+if [ -n "${REX_BLOCK:-}" ]; then
+  if update_rex; then
+    rex_status=" Rex switched to $rex_theme."
+  else
+    rex_status=' Rex theme was not updated.'
+  fi
+fi
+
+printf 'Theme set to %s. %s %s %s%s\n' \
+  "$theme" "$neovim_status" "$ghostty_status" "$opencode_status" "$rex_status"

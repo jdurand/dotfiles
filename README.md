@@ -38,7 +38,8 @@ Linux, set it in the environment that starts Hyprland (for example, to `kitty`).
 ## Themes
 
 The selected local palette lives in `themes/current`. Use the theme command to
-switch tmux, Neovim, fzf, Kitty, Ghostty, and OpenCode together:
+switch tmux, Neovim, fzf, Kitty, Ghostty, and OpenCode together. When run from a
+Rex pane, it also switches the Rex app's theme:
 
 ```sh
 theme
@@ -61,10 +62,13 @@ binding as a fallback. Running Neovim instances reload over their local RPC
 sockets, with focus-based refresh as a fallback. OpenCode maps Electric Neon to
 `synthwave84`, Place in Space to `github`, The Matrix to `matrix`, and Spong Bob to
 `system`. OpenCode 2.x reloads the selected theme from its CLI configuration; 1.x
-updates foreground tmux panes through its command palette. New
-shells pick up the fzf colors. `matrix-nap` defaults to each palette's closest
-named `cmatrix` color. Tmux and Neovim continue to use the high-contrast Matrix
-palette over SSH regardless of the selected local palette.
+updates foreground tmux panes through its command palette. Rex maps Electric
+Neon to Neon Arcade, Place in Space to Abyssal Trench, The Matrix to Phosphor
+Archive, and Spong Bob to Saffron Nightfall. Rex needs Remote Control enabled;
+set `REX_CLIENT` to a client ID or label if several apps are connected to the
+session. New shells pick up the fzf colors. `matrix-nap` defaults to each
+palette's closest named `cmatrix` color. Tmux and Neovim continue to use the
+high-contrast Matrix palette over SSH regardless of the selected local palette.
 
 ### Optional Features
 

@@ -8,8 +8,22 @@ pub struct Config {
     pub plugin_dir: Option<PathBuf>,
     pub tmux_socket: Option<String>,
     pub default_backend: Option<String>,
+    #[serde(default)]
+    pub rex_remotes: Vec<RexRemote>,
     pub ui_settings: UiSettings,
 }
+
+/// A Rex host configured for inclusion in the Rex session picker. `server`
+/// accepts the same host label or endpoint accepted by `rex --server`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RexRemote {
+    pub name: String,
+    pub server: String,
+    #[serde(default = "default_rex_remote_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_rex_remote_timeout_ms() -> u64 { 750 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSettings {
@@ -26,6 +40,7 @@ impl Default for Config {
             plugin_dir: None, // Will use default ~/.config/tmux-session-manager/plugins
             tmux_socket: None,
             default_backend: None,
+            rex_remotes: Vec::new(),
             ui_settings: UiSettings::default(),
         }
     }
@@ -50,6 +65,10 @@ impl Config {
             let content = tokio::fs::read_to_string(&config_path).await?;
             let config: Config = serde_json::from_str(&content)?;
             Ok(config)
+        } else if let Some(legacy_path) = Self::legacy_config_path()? {
+            let content = tokio::fs::read_to_string(&legacy_path).await?;
+            let config: Config = serde_json::from_str(&content)?;
+            Ok(config)
         } else {
             Ok(Self::default())
         }
@@ -69,19 +88,25 @@ impl Config {
     }
 
     pub fn get_config_path() -> Result<PathBuf> {
-        let config_dir = dirs::config_dir()
-            .ok_or_else(|| anyhow::anyhow!("Could not find config directory"))?;
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
+            .ok_or_else(|| anyhow::anyhow!("Could not find configuration directory"))?;
+        Ok(config_home.join("tmux-session-manager").join("config.json"))
+    }
 
-        Ok(config_dir.join("tmux-session-manager").join("config.json"))
+    fn legacy_config_path() -> Result<Option<PathBuf>> {
+        let primary = Self::get_config_path()?;
+        let legacy = dirs::config_dir().map(|dir| dir.join("tmux-session-manager").join("config.json"));
+        Ok(legacy.filter(|path| path != &primary && path.exists()))
     }
 
     pub fn get_plugin_dir(&self) -> PathBuf {
         if let Some(ref custom_dir) = self.plugin_dir {
             custom_dir.clone()
         } else {
-            dirs::config_dir()
+            Self::get_config_path().ok().and_then(|path| path.parent().map(PathBuf::from))
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-                .join("tmux-session-manager")
                 .join("plugins")
         }
     }

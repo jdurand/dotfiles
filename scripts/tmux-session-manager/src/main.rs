@@ -69,8 +69,8 @@ async fn main() -> Result<()> {
     let requested_backend = if requested_backend == "auto" { config.default_backend.as_deref().unwrap_or("auto") } else { requested_backend };
     let backend: Arc<dyn SessionBackend> = match requested_backend {
         "tmux" => Arc::new(TmuxClient::new()),
-        "rex" => Arc::new(RexClient::new()),
-        _ if RexClient::new().is_inside() => Arc::new(RexClient::new()),
+        "rex" => Arc::new(RexClient::new().with_remotes(config.rex_remotes.clone())),
+        _ if RexClient::new().is_inside() => Arc::new(RexClient::new().with_remotes(config.rex_remotes.clone())),
         _ => Arc::new(TmuxClient::new()),
     };
     let mut plugin_manager = PluginManager::with_backend(backend.clone());
@@ -113,7 +113,7 @@ async fn run_interactive_mode(
 ) -> Result<()> {
     loop {
         // Get session context
-        let context = backend.get_session_context().await?;
+        let mut context = backend.get_session_context().await?;
 
         // Create UI interface
         let mut ui = FzfInterface::new(&plugin_manager, backend.clone())
@@ -121,7 +121,7 @@ async fn run_interactive_mode(
             .with_force_no_popup(force_no_popup);
 
         // Show session selector
-        let result = ui.show_session_selector(&context).await?;
+        let result = ui.show_session_selector(&mut context).await?;
 
         if let Some(selection) = result.selection {
             let session_name = ui.extract_session_name(&selection);

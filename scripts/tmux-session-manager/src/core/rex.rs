@@ -3,17 +3,27 @@ use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration as StdDuration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::task::JoinSet;
 
 use crate::core::backend::{BackendKind, SessionBackend};
 use crate::core::session::{is_floating_session, SessionContext, TmuxSession};
 use crate::core::tmuxinator_config::TmuxinatorProject;
+use crate::config::RexRemote;
 
 const REX_FALLBACK: &str = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RemoteSessionCache {
+    sessions: Vec<TmuxSession>,
+}
+
 pub struct RexClient {
     binary: String,
+    remotes: Vec<RexRemote>,
 }
 
 impl RexClient {
@@ -23,7 +33,14 @@ impl RexClient {
         } else {
             "rex".to_string()
         };
-        Self { binary }
+        Self { binary, remotes: Vec::new() }
+    }
+
+    pub fn with_remotes(mut self, remotes: Vec<RexRemote>) -> Self {
+        self.remotes = remotes.into_iter()
+            .filter(|remote| !remote.name.trim().is_empty() && !remote.server.trim().is_empty())
+            .collect();
+        self
     }
 
     async fn output(&self, args: &[&str]) -> Result<String> {
@@ -39,11 +56,109 @@ impl RexClient {
         serde_json::from_str(&self.output(args).await?).context("Rex returned invalid JSON")
     }
 
+    async fn json_for_server(&self, server: &str, timeout_ms: u64, args: &[&str]) -> Result<Value> {
+        serde_json::from_str(&self.output_for_server(server, timeout_ms, args).await?).context("Rex remote returned invalid JSON")
+    }
+
+    async fn output_for_server(&self, server: &str, timeout_ms: u64, args: &[&str]) -> Result<String> {
+        let output = tokio::time::timeout(StdDuration::from_millis(timeout_ms), async {
+            Command::new(&self.binary)
+                .arg("--server").arg(server)
+                .arg("--timeout").arg(format!("{}ms", timeout_ms))
+                .args(args)
+                .output()
+                .await
+        }).await.context("Rex remote request timed out")??;
+        if !output.status.success() {
+            return Err(anyhow!("Rex remote command failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+
+    fn remote_target<'a>(&'a self, session: &'a str) -> (Option<&'a RexRemote>, &'a str) {
+        self.remotes.iter().find_map(|remote| {
+            let suffix = format!(" (remote:{})", remote.name);
+            session.strip_suffix(&suffix).map(|label| (Some(remote), label))
+        }).unwrap_or((None, session))
+    }
+
+    async fn remote_sessions(binary: String, remote: RexRemote) -> Result<Vec<TmuxSession>> {
+        let output = tokio::time::timeout(StdDuration::from_millis(remote.timeout_ms), async {
+            Command::new(binary)
+                .arg("--server").arg(&remote.server)
+                .arg("--timeout").arg(format!("{}ms", remote.timeout_ms))
+                .args(["ls", "--json"])
+                .output()
+                .await
+        }).await.context("Rex remote request timed out")??;
+        if !output.status.success() { return Err(anyhow!("Rex remote command failed")); }
+        let listed: Value = serde_json::from_slice(&output.stdout).context("Rex remote returned invalid JSON")?;
+        Ok(listed["sessions"].as_array().into_iter().flatten().enumerate().map(|(index, item)| {
+            let id = item["session_id"].as_str().unwrap_or_default().to_string();
+            let label = item["label"].as_str().unwrap_or(&id).to_string();
+            TmuxSession {
+                id,
+                name: format!("{} (remote:{})", label, remote.name),
+                last_attached: Utc::now() - Duration::seconds(index as i64),
+                windows: 0,
+                attached: false,
+                current_path: None,
+            }
+        }).collect())
+    }
+
+    fn remote_cache_path() -> Option<PathBuf> {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::cache_dir())
+            .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
+            .map(|dir| dir.join("mux-session-manager").join("rex-remotes.json"))
+    }
+
+    fn cached_sessions(&self) -> Vec<TmuxSession> {
+        let Some(path) = Self::remote_cache_path() else { return Vec::new(); };
+        let Ok(contents) = std::fs::read_to_string(path) else { return Vec::new(); };
+        let Ok(cache) = serde_json::from_str::<RemoteSessionCache>(&contents) else { return Vec::new(); };
+        cache.sessions.into_iter().filter(|session| self.remote_target(&session.name).0.is_some()).collect()
+    }
+
+    async fn write_cached_sessions(sessions: &[TmuxSession]) {
+        let Some(path) = Self::remote_cache_path() else { return; };
+        let Some(parent) = path.parent() else { return; };
+        if tokio::fs::create_dir_all(parent).await.is_err() { return; }
+        let Ok(contents) = serde_json::to_string(&RemoteSessionCache { sessions: sessions.to_vec() }) else { return; };
+        let temporary = path.with_extension("json.new");
+        if tokio::fs::write(&temporary, contents).await.is_ok() {
+            let _ = tokio::fs::rename(temporary, path).await;
+        }
+    }
+
+    async fn fetch_remote_sessions(binary: String, remotes: Vec<RexRemote>) -> Vec<TmuxSession> {
+        let mut requests = JoinSet::new();
+        for remote in remotes {
+            requests.spawn(Self::remote_sessions(binary.clone(), remote));
+        }
+        let mut sessions = Vec::new();
+        let mut succeeded = false;
+        while let Some(result) = requests.join_next().await {
+            if let Ok(Ok(remote_sessions)) = result {
+                succeeded = true;
+                sessions.extend(remote_sessions);
+            }
+        }
+        if succeeded { Self::write_cached_sessions(&sessions).await; }
+        sessions
+    }
+
     async fn resolve_id(&self, session: &str) -> Result<String> {
         if session.starts_with("session:") { return Ok(session.to_string()); }
-        let sessions = self.json(&["ls", "--json"]).await?;
+        let (remote, label) = self.remote_target(session);
+        let sessions = match remote {
+            Some(remote) => self.json_for_server(&remote.server, remote.timeout_ms, &["ls", "--json"]).await?,
+            None => self.json(&["ls", "--json"]).await?,
+        };
         let matches: Vec<&Value> = sessions["sessions"].as_array().into_iter().flatten()
-            .filter(|item| item["label"].as_str() == Some(session)).collect();
+            .filter(|item| item["label"].as_str() == Some(label)).collect();
         match matches.as_slice() {
             [item] => item["session_id"].as_str().map(str::to_string).ok_or_else(|| anyhow!("Rex session has no ID")),
             [] => Err(anyhow!("Rex session not found: {}", session)),
@@ -53,7 +168,11 @@ impl RexClient {
 
     async fn inspect(&self, session: &str) -> Result<Value> {
         let id = self.resolve_id(session).await?;
-        self.json(&["session", "inspect", &id, "--json"]).await
+        let (remote, _) = self.remote_target(session);
+        match remote {
+            Some(remote) => self.json_for_server(&remote.server, remote.timeout_ms, &["session", "inspect", &id, "--json"]).await,
+            None => self.json(&["session", "inspect", &id, "--json"]).await,
+        }
     }
 
     fn categorize(sessions: &[TmuxSession], current: &Option<String>) -> (Vec<String>, Vec<String>) {
@@ -75,18 +194,32 @@ impl RexClient {
     }
 
     async fn select_client(&self, session_id: &str) -> Result<()> {
-        let block = std::env::var("REX_BLOCK").ok();
-        let clients = if let Some(block) = block.as_deref() {
-            self.json(&["client", "ls", "-s", block, "--json"]).await?
-        } else { self.json(&["client", "ls", "--json"]).await? };
+        let current_session = self.json(&["whoami", "--json"]).await?["session_id"].as_str().map(str::to_string);
+        let clients = if let Some(current_session) = current_session.as_deref() {
+            self.json(&["client", "ls", "-s", current_session, "--all", "--json"]).await?
+        } else { self.json(&["client", "ls", "--all", "--json"]).await? };
         let requested = std::env::var("REX_CLIENT").ok();
         let app = clients["clients"].as_array().into_iter().flatten().find(|client| {
             client["info"]["kind"].as_str() == Some("app") && requested.as_deref().map_or(true, |id| client["client_id"].as_str() == Some(id))
                 && (requested.is_some() || client["principal"]["transport"].as_str() == Some("unix"))
         }).ok_or_else(|| anyhow!("No local Rex app client is attached to this session; set REX_CLIENT to select one"))?;
         let client_id = app["client_id"].as_str().ok_or_else(|| anyhow!("Rex app client has no ID"))?;
-        self.output(&["-C", client_id, "do", "session.select", &format!("session_id={}", session_id)]).await?;
+        self.output(&["-C", client_id, "do", "session.select", "--args", &format!(r#"{{"session_id":"{}"}}"#, session_id)]).await?;
         Ok(())
+    }
+
+    async fn select_remote_client(&self, remote: &RexRemote, session_id: &str) -> Result<()> {
+        let clients = self.json_for_server(&remote.server, remote.timeout_ms, &["client", "ls", "--all", "--json"]).await?;
+        let app = clients["clients"].as_array().into_iter().flatten().find(|client| client["info"]["kind"].as_str() == Some("app"))
+            .ok_or_else(|| anyhow!("No Rex app client is connected to remote '{}'; open Rex on that host first", remote.name))?;
+        let client_id = app["client_id"].as_str().ok_or_else(|| anyhow!("Rex remote app client has no ID"))?;
+        let output = Command::new(&self.binary)
+            .arg("--server").arg(&remote.server)
+            .arg("--timeout").arg(format!("{}ms", remote.timeout_ms))
+            .arg("--client").arg(client_id)
+            .args(["do", "session.select", "--args", &format!(r#"{{"session_id":"{}"}}"#, session_id)])
+            .output().await?;
+        if output.status.success() { Ok(()) } else { Err(anyhow!("Rex remote session selection failed: {}", String::from_utf8_lossy(&output.stderr).trim())) }
     }
 
     async fn create_from_request(&self, project: &TmuxinatorProject) -> Result<Value> {
@@ -127,16 +260,38 @@ impl SessionBackend for RexClient {
 
     async fn has_session(&self, session: &str) -> bool { self.resolve_id(session).await.is_ok() }
 
+    async fn get_remote_sessions(&self) -> Result<Vec<TmuxSession>> {
+        Ok(Self::fetch_remote_sessions(self.binary.clone(), self.remotes.clone()).await)
+    }
+
+    fn cached_remote_sessions(&self) -> Vec<TmuxSession> { self.cached_sessions() }
+
+    fn refresh_remote_sessions_in_background(&self) {
+        if self.remotes.is_empty() { return; }
+        tokio::spawn(Self::fetch_remote_sessions(self.binary.clone(), self.remotes.clone()));
+    }
+
     async fn get_session_path(&self, session: &str) -> Result<Option<String>> {
         let inspect = self.inspect(session).await?;
         let Some(block) = self.focused_tiled_block(&inspect).await else { return Ok(None); };
         let session_id = inspect["session_id"].as_str().ok_or_else(|| anyhow!("Rex session has no ID"))?;
-        let output = self.json(&["-s", session_id, "block", "call", "-b", &block, "pwd", "{}"]).await?;
+        let (remote, _) = self.remote_target(session);
+        let output = match remote {
+            Some(remote) => self.json_for_server(&remote.server, remote.timeout_ms, &["-s", session_id, "block", "call", "-b", &block, "pwd", "{}"]).await?,
+            None => self.json(&["-s", session_id, "block", "call", "-b", &block, "pwd", "{}"]).await?,
+        };
         let pwd = output["pwd"].as_str().map(|value| value.strip_prefix("file://").unwrap_or(value).replace("%20", " "));
         Ok(pwd)
     }
 
-    async fn switch_session(&self, session: &str) -> Result<()> { self.select_client(&self.resolve_id(session).await?).await }
+    async fn switch_session(&self, session: &str) -> Result<()> {
+        let remote = self.remote_target(session).0.cloned();
+        let id = self.resolve_id(session).await?;
+        match remote {
+            Some(remote) => self.select_remote_client(&remote, &id).await,
+            None => self.select_client(&id).await,
+        }
+    }
 
     async fn new_session(&self, label: &str, path: Option<&str>) -> Result<()> {
         let mut args = vec!["new", label];
@@ -146,7 +301,14 @@ impl SessionBackend for RexClient {
     }
     async fn kill_session(&self, session: &str) -> Result<()> { self.output(&["kill", &self.resolve_id(session).await?]).await.map(|_| ()) }
     async fn rename_session(&self, session: &str, label: &str) -> Result<()> { self.output(&["session", "rename", "-s", &self.resolve_id(session).await?, label]).await.map(|_| ()) }
-    async fn capture_session(&self, session: &str) -> Result<String> { self.output(&["capture", "-s", &self.resolve_id(session).await?, "--format=vt", "--trim"]).await }
+    async fn capture_session(&self, session: &str) -> Result<String> {
+        let remote = self.remote_target(session).0.cloned();
+        let id = self.resolve_id(session).await?;
+        match remote {
+            Some(remote) => self.output_for_server(&remote.server, remote.timeout_ms, &["capture", "-s", &id, "--format=vt", "--trim"]).await,
+            None => self.output(&["capture", "-s", &id, "--format=vt", "--trim"]).await,
+        }
+    }
     async fn get_session_info(&self, session: &str) -> Result<(u32, bool)> {
         let inspect = self.inspect(session).await?;
         Ok((inspect["windows"].as_array().map_or(0, |windows| windows.len() as u32), false))

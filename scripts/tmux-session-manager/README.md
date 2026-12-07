@@ -4,6 +4,27 @@ High-performance tmux and Rex session manager with a hybrid plugin system combin
 
 `mux-session-manager` is the current command. `tmux-session-manager` remains a compatibility command for existing tmux bindings.
 
+## Rex remotes
+
+When using the Rex backend, configure remote Rex hosts in
+`~/.config/tmux-session-manager/config.json`. They are queried in parallel
+with the local server. Remote sessions are appended after local candidates and
+shown as cyan `↗ <session> (remote:<name>)` entries.
+The last successful remote listing is cached, so later picker launches show
+remote rows immediately while refreshing them in the background.
+
+```json
+{
+  "rex_remotes": [
+    { "name": "studio", "server": "studio", "timeout_ms": 750 }
+  ]
+}
+```
+
+`server` accepts any Rex host label or endpoint accepted by `rex --server`.
+Selecting a remote session selects it in an app client connected to that remote
+host; if no app is connected there, the picker reports that explicitly.
+
 ## Features
 
 - **Lightning Fast**: Single binary, minimal tmux calls, concurrent operations  

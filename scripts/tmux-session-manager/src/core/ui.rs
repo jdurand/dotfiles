@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::core::backend::{BackendKind, SessionBackend};
 use crate::plugins::PluginManager;
-use crate::core::session::SessionContext;
+use crate::core::session::{SessionContext, SessionItem, SessionMetadata};
 
 pub struct FzfInterface<'a> {
     pub plugin_manager: &'a PluginManager,
@@ -43,7 +43,7 @@ impl<'a> FzfInterface<'a> {
         self
     }
 
-    pub async fn show_session_selector(&mut self, context: &SessionContext) -> Result<FzfResult> {
+    pub async fn show_session_selector(&mut self, context: &mut SessionContext) -> Result<FzfResult> {
         if self.backend.kind() == BackendKind::Tmux && self.backend.is_inside() && !self.force_no_popup {
             let sessions = self.plugin_manager.discover_all_sessions(context).await?;
             if sessions.is_empty() {
@@ -129,7 +129,7 @@ impl<'a> FzfInterface<'a> {
         self.parse_fzf_result(&result)
     }
 
-    async fn show_regular_fzf(&mut self, context: &SessionContext) -> Result<FzfResult> {
+    async fn show_regular_fzf(&mut self, context: &mut SessionContext) -> Result<FzfResult> {
         let title = self.build_title().await?;
         let preview_script = NamedTempFile::new()?;
         self.create_preview_script(&preview_script, context).await?;
@@ -177,10 +177,41 @@ impl<'a> FzfInterface<'a> {
         // completes instead of leaving the Rex floating terminal blank.
         let sessions = self.plugin_manager.discover_all_sessions(context).await?;
 
-        // Write the completed candidate set to fzf's already-open input pipe.
+        // Keep the input pipe open: active local sessions become usable before
+        // configured Rex remotes finish their network requests. Remote runtime
+        // sessions belong with other active sessions, ahead of inactive project
+        // templates and scratch entries.
         if let Some(stdin) = child.stdin.take() {
             let mut stdin = tokio::io::BufWriter::new(stdin);
-            for session in &sessions {
+            let (active_sessions, inactive_sessions): (Vec<_>, Vec<_>) = sessions.iter()
+                .partition(|session| session.priority <= 10);
+            for session in active_sessions {
+                let formatted = session.format_for_display();
+                stdin.write_all(formatted.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+            }
+            stdin.flush().await?;
+
+            let cached_remote_sessions = self.backend.cached_remote_sessions();
+            let remote_sessions = if cached_remote_sessions.is_empty() {
+                self.backend.get_remote_sessions().await?
+            } else {
+                self.backend.refresh_remote_sessions_in_background();
+                cached_remote_sessions
+            };
+            context.add_remote_sessions(remote_sessions.clone());
+            for remote in remote_sessions {
+                let item = SessionItem::new(
+                    remote.name,
+                    "active".to_string(),
+                    10,
+                    SessionMetadata::new("active".to_string()).with_exists(true),
+                );
+                let formatted = item.format_for_display();
+                stdin.write_all(formatted.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+            }
+            for session in inactive_sessions {
                 let formatted = session.format_for_display();
                 stdin.write_all(formatted.as_bytes()).await?;
                 stdin.write_all(b"\n").await?;
@@ -295,23 +326,24 @@ esac
     }
 
     pub fn extract_session_name(&self, formatted_selection: &str) -> String {
-        // Extract session name from formatted display string
-        // Simple approach: split by whitespace and take the second token (first is icon)
-        let tokens: Vec<&str> = formatted_selection.split_whitespace().collect();
-
-        if tokens.len() >= 2 {
-            // Second token is the session name, might have suffix in parentheses
-            let name_part = tokens[1];
-            // Remove any plugin suffix in parentheses
-            if let Some(open_paren) = name_part.find('(') {
-                name_part[..open_paren].trim().to_string()
-            } else {
-                name_part.to_string()
-            }
-        } else {
-            // Fallback: return the whole string
-            formatted_selection.to_string()
+        // Rows have an ANSI-coloured icon followed by the complete name. Keep
+        // trailing remote identity intact so that a same-named local session
+        // cannot be selected by mistake.
+        let plain = regex::Regex::new(r"\x1b\[[0-9;]*m")
+            .expect("valid ANSI colour regex")
+            .replace_all(formatted_selection, "");
+        let name = plain.split_once(char::is_whitespace)
+            .map(|(_, name)| name.trim())
+            .unwrap_or(plain.trim());
+        if name.contains(" (remote:") {
+            return name.to_string();
         }
+        for suffix in [" (tmuxinator)", " (worktree)"] {
+            if let Some(name) = name.strip_suffix(suffix) {
+                return name.to_string();
+            }
+        }
+        name.to_string()
     }
 
     pub async fn switch_to_session(&self, session_name: &str, context: &SessionContext) -> Result<()> {

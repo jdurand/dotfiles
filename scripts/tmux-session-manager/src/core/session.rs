@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub fn is_floating_session(name: &str) -> bool {
-    name.contains("scratch") || name == "assistant-terminal"
+    name.contains("scratch") || matches!(name, "assistant-terminal" | "quick-terminal")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +91,9 @@ impl SessionItem {
     }
 
     fn get_display_icon(&self) -> &str {
+        if self.name.contains(" (remote:") {
+            return "↗";
+        }
         if self.is_current {
             "→"
         } else {
@@ -99,6 +102,7 @@ impl SessionItem {
                 "active" => "●",
                 "worktree" => if self.is_active { "●" } else { "○" },
                 "scratch" if self.name == "assistant-terminal" => "󰚩",
+                "scratch" if self.name == "quick-terminal" => "󰆍",
                 "scratch" => "󱗽",
                 "tmuxinator" => "●",
                 _ => "●",
@@ -107,6 +111,9 @@ impl SessionItem {
     }
 
     fn get_display_color(&self) -> &str {
+        if self.name.contains(" (remote:") {
+            return "\x1b[1;36m"; // CYAN
+        }
         match self.plugin_name.as_str() {
             "recent" => "\x1b[1;33m", // YELLOW (like the bash version)
             "active" => "\x1b[1;32m", // GREEN
@@ -197,5 +204,46 @@ impl SessionContext {
     pub fn with_all_tmux_sessions(mut self, sessions: Vec<TmuxSession>) -> Self {
         self.all_tmux_sessions = sessions;
         self
+    }
+
+    pub fn add_remote_sessions(&mut self, sessions: Vec<TmuxSession>) {
+        for session in sessions {
+            if is_floating_session(&session.name) {
+                self.scratch_sessions.push(session.name.clone());
+            } else {
+                self.active_sessions.push(session.name.clone());
+            }
+            self.all_tmux_sessions.push(session);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_sessions_are_visibly_identified() {
+        let item = SessionItem::new(
+            "api (remote:studio)".to_string(),
+            "active".to_string(),
+            10,
+            SessionMetadata::new("active".to_string()),
+        );
+        let display = item.format_for_display();
+        assert!(display.contains("↗"));
+        assert!(display.contains("api (remote:studio)"));
+    }
+
+    #[test]
+    fn quick_terminal_is_a_floating_session() {
+        assert!(is_floating_session("quick-terminal"));
+        let item = SessionItem::new(
+            "quick-terminal".to_string(),
+            "scratch".to_string(),
+            999,
+            SessionMetadata::new("scratch".to_string()),
+        );
+        assert!(item.format_for_display().contains("󰆍"));
     }
 }

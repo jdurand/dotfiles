@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use crate::core::session::SessionContext;
+use crate::core::session::{SessionContext, TmuxSession};
 use crate::core::tmuxinator_config::TmuxinatorProject;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,12 @@ pub trait SessionBackend: Send + Sync {
     fn dependencies(&self) -> Vec<&'static str>;
 
     async fn get_session_context(&self) -> Result<SessionContext>;
+    /// Fetch non-local sessions after the initial picker candidates are shown.
+    async fn get_remote_sessions(&self) -> Result<Vec<TmuxSession>> { Ok(Vec::new()) }
+    /// Return the last successful remote listing without making a network request.
+    fn cached_remote_sessions(&self) -> Vec<TmuxSession> { Vec::new() }
+    /// Refresh cached remote sessions without delaying an already-visible picker.
+    fn refresh_remote_sessions_in_background(&self) {}
     async fn has_session(&self, session: &str) -> bool;
     async fn get_session_path(&self, session: &str) -> Result<Option<String>>;
     async fn switch_session(&self, session: &str) -> Result<()>;

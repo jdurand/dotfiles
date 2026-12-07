@@ -199,6 +199,19 @@ rex.action{
   end,
 }
 
+rex.action{
+  name = "clear_active_terminal",
+  title = "Clear Terminal",
+  run = function(ctx)
+    local _, err = rex.block.call("com.superlogical.terminal", "write", {
+      block_id = ctx.block_id,
+      data = "\12",
+    })
+    if err ~= nil then error(err, 0) end
+    return true
+  end,
+}
+
 local function contains_block(node, block_id)
   if node.block_id == block_id then return true end
   local split = node.split
@@ -325,7 +338,7 @@ rex.bind("ctrl+a>l", "pane.split", { direction = "right" })
 rex.bind("ctrl+a>ctrl+h", "pane.split", { direction = "left" })
 rex.bind("ctrl+a>ctrl+j", "pane.split", { direction = "down" })
 rex.bind("ctrl+a>ctrl+k", "pane.split", { direction = "up" })
-rex.bind("ctrl+a>ctrl+l", "pane.split", { direction = "right" })
+rex.bind("ctrl+a>ctrl+l", "clear_active_terminal")
 
 rex.bind("shift+cmd+r", "client.config.reload")
 rex.bind("f11", "client.window.fullscreen.toggle")

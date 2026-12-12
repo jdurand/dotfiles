@@ -1,0 +1,17 @@
+{
+  "description": "Right-Command => AI Assistant",
+  "enabled": true,
+  "manipulators": [
+    {
+      "from": { "key_code": "right_command" },
+      "to": [{ "key_code": "right_command" }],
+      "to_if_alone": [
+        {
+          "key_code": "spacebar",
+          "modifiers": ["left_option"]
+        }
+      ],
+      "type": "basic"
+    }
+  ]
+}

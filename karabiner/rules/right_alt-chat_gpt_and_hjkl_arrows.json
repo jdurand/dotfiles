@@ -1,5 +1,5 @@
 {
-  "description": "Right-Alt => Chat GPT / Right-Alt + H,J,K,L => Arrows",
+  "description": "Right-Alt => AI Chat / Right-Alt + H,J,K,L => Arrows",
   "enabled": true,
   "manipulators": [
     {

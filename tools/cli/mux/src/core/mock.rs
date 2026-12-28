@@ -175,4 +175,8 @@ impl SessionBackend for MockBackend {
             .ok_or_else(|| anyhow!("session not found: {session}"))?;
         Ok((item.windows, item.attached))
     }
+
+    async fn list_windows(&self, session: &str) -> Result<Vec<String>> {
+        Ok(vec![format!("1:{session} *"), "2:shell".into()])
+    }
 }

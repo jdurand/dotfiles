@@ -1,7 +1,9 @@
+pub mod icons;
 pub mod matcher;
 pub mod preview;
 pub mod render;
 pub mod state;
+pub mod theme;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,8 +21,13 @@ use tokio::sync::mpsc;
 use crate::config::Config;
 use crate::core::backend::SessionBackend;
 use crate::core::session::{SessionContext, SessionItem, SessionMetadata};
-use crate::picker::preview::{summarize_preview, PreviewCache};
+use crate::picker::icons::Icons;
+use crate::picker::preview::{
+    build_preview, git_summary, loading_preview, PreviewCache, PreviewView,
+};
+use crate::picker::render::DrawCtx;
 use crate::picker::state::{InputMode, PickerState};
+use crate::picker::theme::Theme;
 use crate::plugins::PluginManager;
 
 enum PickerEvent {
@@ -29,7 +36,7 @@ enum PickerEvent {
     Replace(Vec<SessionItem>),
     Remotes(Vec<SessionItem>),
     Loaded,
-    Preview { name: String, text: String },
+    Preview { name: String, view: PreviewView },
     Context(SessionContext),
 }
 
@@ -46,6 +53,7 @@ pub async fn run(
     config: &mut Config,
     plugin_manager: Arc<PluginManager>,
     backend: Arc<dyn SessionBackend>,
+    icons: Icons,
 ) -> Result<()> {
     enable_raw_mode()?;
     execute!(std::io::stdout(), EnterAlternateScreen)?;
@@ -54,11 +62,25 @@ pub async fn run(
 
     let mut state = PickerState::new(config.preview_enabled);
     let backend_label = backend.kind().as_str().to_string();
-    let mut preview_text = String::from("select a session");
+    let theme = Theme::load();
+    let mut preview_view = PreviewView {
+        name: String::new(),
+        plugin: String::new(),
+        badge: String::new(),
+        path: None,
+        git: None,
+        windows: Vec::new(),
+        snapshot: Vec::new(),
+    };
     let mut cache = PreviewCache::new();
     let started = Instant::now();
+    let draw_ctx = DrawCtx {
+        theme: &theme,
+        icons,
+        backend: &backend_label,
+    };
 
-    terminal.draw(|frame| render::draw(frame, &state, &preview_text, &backend_label))?;
+    terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
     write_timing(started.elapsed().as_secs_f64() * 1000.0);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -72,7 +94,7 @@ pub async fn run(
 
     loop {
         if dirty {
-            terminal.draw(|frame| render::draw(frame, &state, &preview_text, &backend_label))?;
+            terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
             dirty = false;
         }
 
@@ -96,7 +118,13 @@ pub async fn run(
                         ).await? {
                             break;
                         }
-                        schedule_preview(&state, &mut preview_deadline, &mut preview_target, &mut preview_text, &cache);
+                        schedule_preview(
+                            &state,
+                            &mut preview_deadline,
+                            &mut preview_target,
+                            &mut preview_view,
+                            &cache,
+                        );
                         dirty = true;
                     }
                     PickerEvent::Input(Event::Resize(_, _)) => dirty = true,
@@ -106,12 +134,24 @@ pub async fn run(
                     }
                     PickerEvent::Sessions(sessions) => {
                         state.merge_sessions(sessions);
-                        schedule_preview(&state, &mut preview_deadline, &mut preview_target, &mut preview_text, &cache);
+                        schedule_preview(
+                            &state,
+                            &mut preview_deadline,
+                            &mut preview_target,
+                            &mut preview_view,
+                            &cache,
+                        );
                         dirty = true;
                     }
                     PickerEvent::Replace(sessions) => {
                         state.replace_sessions(sessions);
-                        schedule_preview(&state, &mut preview_deadline, &mut preview_target, &mut preview_text, &cache);
+                        schedule_preview(
+                            &state,
+                            &mut preview_deadline,
+                            &mut preview_target,
+                            &mut preview_view,
+                            &cache,
+                        );
                         dirty = true;
                     }
                     PickerEvent::Remotes(sessions) => {
@@ -132,25 +172,39 @@ pub async fn run(
                         state.loading = false;
                         dirty = true;
                     }
-                    PickerEvent::Preview { name, text } => {
-                        cache.insert(name.clone(), text.clone());
-                        if state.selected_item().map(|item| item.name.as_str()) == Some(name.as_str()) {
-                            preview_text = text;
+                    PickerEvent::Preview { name, view } => {
+                        cache.insert(name.clone(), view.clone());
+                        if state.selected_item().map(|item| item.name.as_str())
+                            == Some(name.as_str())
+                        {
+                            preview_view = view;
                             dirty = true;
                         }
                     }
                 }
             }
             _ = tokio::time::sleep(timeout) => {
+                if state.loading {
+                    state.tick_spinner();
+                    dirty = true;
+                }
                 if preview_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     preview_deadline = None;
                     if let Some(name) = preview_target.clone() {
                         if let Some(cached) = cache.get(&name) {
-                            preview_text = cached.to_string();
+                            preview_view = cached.clone();
                             dirty = true;
-                        } else if let Some(item) = state.items.iter().find(|item| item.name == name).cloned() {
-                            spawn_preview(plugin_manager.clone(), context.clone(), item, tx.clone());
-                            preview_text = format!("{name}\nloading preview…");
+                        } else if let Some(item) =
+                            state.items.iter().find(|item| item.name == name).cloned()
+                        {
+                            spawn_preview(
+                                plugin_manager.clone(),
+                                backend.clone(),
+                                context.clone(),
+                                item.clone(),
+                                tx.clone(),
+                            );
+                            preview_view = loading_preview(&item);
                             dirty = true;
                         }
                     }
@@ -240,23 +294,36 @@ fn remote_items(sessions: Vec<crate::core::session::TmuxSession>) -> Vec<Session
 
 fn spawn_preview(
     plugin_manager: Arc<PluginManager>,
+    backend: Arc<dyn SessionBackend>,
     context: SessionContext,
     item: SessionItem,
     tx: mpsc::UnboundedSender<PickerEvent>,
 ) {
     tokio::spawn(async move {
         let raw = if item.is_current {
-            "current session".to_string()
+            String::new()
         } else {
             plugin_manager
                 .preview_session(&item.name, &context)
                 .await
                 .unwrap_or_else(|_| format!("preview unavailable for {}", item.name))
         };
-        let text = summarize_preview(&item, &raw);
+        let path = backend
+            .get_session_path(&item.name)
+            .await
+            .ok()
+            .flatten()
+            .or_else(|| item.metadata.path.clone());
+        let git = if let Some(path) = path.as_deref() {
+            git_summary(path).await
+        } else {
+            None
+        };
+        let windows = backend.list_windows(&item.name).await.unwrap_or_default();
+        let view = build_preview(&item, &raw, path, git, windows);
         let _ = tx.send(PickerEvent::Preview {
             name: item.name,
-            text,
+            view,
         });
     });
 }
@@ -265,20 +332,32 @@ fn schedule_preview(
     state: &PickerState,
     deadline: &mut Option<Instant>,
     target: &mut Option<String>,
-    preview_text: &mut String,
+    preview_view: &mut PreviewView,
     cache: &PreviewCache,
 ) {
     if !state.preview_enabled {
-        *preview_text = String::new();
+        *preview_view = PreviewView {
+            name: String::new(),
+            plugin: String::new(),
+            badge: String::new(),
+            path: None,
+            git: None,
+            windows: Vec::new(),
+            snapshot: Vec::new(),
+        };
         *deadline = None;
         *target = None;
         return;
     }
     let Some(item) = state.selected_item() else {
-        *preview_text = if state.loading {
-            "finding sessions…".into()
-        } else {
-            "no session selected".into()
+        *preview_view = PreviewView {
+            name: String::new(),
+            plugin: String::new(),
+            badge: String::new(),
+            path: None,
+            git: None,
+            windows: Vec::new(),
+            snapshot: Vec::new(),
         };
         *deadline = None;
         *target = None;
@@ -286,10 +365,10 @@ fn schedule_preview(
     };
     *target = Some(item.name.clone());
     if let Some(cached) = cache.get(&item.name) {
-        *preview_text = cached.to_string();
+        *preview_view = cached.clone();
         *deadline = None;
     } else {
-        *preview_text = format!("{}\nloading preview…", item.name);
+        *preview_view = loading_preview(item);
         *deadline = Some(Instant::now() + Duration::from_millis(60));
     }
 }

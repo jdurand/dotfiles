@@ -680,6 +680,28 @@ impl SessionBackend for RexClient {
             false,
         ))
     }
+    async fn list_windows(&self, session: &str) -> Result<Vec<String>> {
+        let inspect = self.inspect(session).await?;
+        let active = inspect["active_window_id"].as_str();
+        Ok(inspect["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, window)| {
+                let label = window["label"]
+                    .as_str()
+                    .or_else(|| window["window_id"].as_str())
+                    .unwrap_or("window");
+                let marker = if window["window_id"].as_str() == active {
+                    " *"
+                } else {
+                    ""
+                };
+                format!("{}:{}{}", index + 1, label, marker)
+            })
+            .collect())
+    }
     async fn create_project(&self, project: &TmuxinatorProject) -> Result<()> {
         let created = self.create_from_request(project).await?;
         let session_id = created["session_id"]

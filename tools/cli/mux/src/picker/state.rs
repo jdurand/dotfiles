@@ -31,6 +31,7 @@ pub struct PickerState {
     pub mode: InputMode,
     pub prompt: String,
     pub pending_name: Option<String>,
+    pub spinner_frame: usize,
     user_moved: bool,
 }
 
@@ -48,8 +49,13 @@ impl PickerState {
             mode: InputMode::Search,
             prompt: String::new(),
             pending_name: None,
+            spinner_frame: 0,
             user_moved: false,
         }
+    }
+
+    pub fn tick_spinner(&mut self) {
+        self.spinner_frame = self.spinner_frame.wrapping_add(1);
     }
 
     pub fn selected_item(&self) -> Option<&SessionItem> {

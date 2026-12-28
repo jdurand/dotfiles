@@ -45,6 +45,12 @@ async fn main() -> Result<()> {
                 .help("Draw the picker in the current terminal instead of a tmux popup")
                 .action(clap::ArgAction::SetTrue),
         )
+        .arg(
+            Arg::new("no-icons")
+                .long("no-icons")
+                .help("Use ASCII fallbacks instead of Nerd Font icons")
+                .action(clap::ArgAction::SetTrue),
+        )
         .get_matches();
 
     let mut config = Config::load().await?;
@@ -91,7 +97,9 @@ async fn main() -> Result<()> {
         eprintln!("Warning: Failed to load dynamic plugins: {}", e);
     }
 
-    picker::run(&mut config, Arc::new(plugin_manager), backend).await
+    let icons =
+        picker::icons::Icons::resolve(config.ui_settings.icons, matches.get_flag("no-icons"));
+    picker::run(&mut config, Arc::new(plugin_manager), backend, icons).await
 }
 
 fn show_tmux_popup() -> Result<()> {

@@ -351,6 +351,18 @@ impl SessionBackend for TmuxClient {
     async fn get_session_info(&self, session: &str) -> Result<(u32, bool)> {
         self.get_session_info(session).await
     }
+    async fn list_windows(&self, session: &str) -> Result<Vec<String>> {
+        let output = self
+            .execute_tmux_command(&[
+                "list-windows",
+                "-t",
+                session,
+                "-F",
+                "#{window_index}:#{window_name}#{?window_active, *,}",
+            ])
+            .await?;
+        Ok(output.lines().map(str::to_string).collect())
+    }
 }
 
 #[cfg(test)]

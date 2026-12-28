@@ -8,6 +8,8 @@ The project lives at `tools/cli/mux`. `mux-session-manager` is the current comma
 
 The session picker is a native terminal UI. It draws immediately, accepts typing right away, and streams sessions in as plugins and backends finish. Fuzzy search is built in; `fzf` is not required.
 
+The picker uses Nerd Font icons by default and follows the current `themes/*/palette.lua` colors when available. Pass `--no-icons`, set `NERD_FONT=0`, or set `"icons": false` in `ui_settings` for an ASCII fallback.
+
 Remote Rex rows appear from cache first, then refresh in the background. Preview is rendered in-process, cached, and debounced. Toggle it with `Ctrl-p`.
 
 ### Keys

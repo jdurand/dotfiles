@@ -1,86 +1,158 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::core::session::SessionItem;
+use crate::picker::icons::Icons;
+use crate::picker::preview::PreviewView;
 use crate::picker::state::{InputMode, PickerState};
+use crate::picker::theme::Theme;
 
-pub fn draw(frame: &mut Frame, state: &PickerState, preview: &str, backend: &str) {
+pub struct DrawCtx<'a> {
+    pub theme: &'a Theme,
+    pub icons: Icons,
+    pub backend: &'a str,
+}
+
+pub fn draw(frame: &mut Frame, state: &PickerState, preview: &PreviewView, ctx: &DrawCtx<'_>) {
     let area = frame.area();
+    frame.render_widget(
+        Block::default().style(Style::default().bg(ctx.theme.background)),
+        area,
+    );
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
             Constraint::Min(3),
-            Constraint::Length(2),
+            Constraint::Length(3),
         ])
         .split(area);
 
-    draw_query(frame, chunks[0], state, backend);
-    draw_body(frame, chunks[1], state, preview);
-    draw_footer(frame, chunks[2], state);
+    draw_query(frame, chunks[0], state, ctx);
+    draw_body(frame, chunks[1], state, preview, ctx);
+    draw_footer(frame, chunks[2], state, ctx);
 
     if state.help_visible {
-        draw_help(frame, area);
+        draw_help(frame, area, ctx);
     }
 }
 
-fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, backend: &str) {
-    let title = if state.loading {
-        format!(" mux  {backend}  loading ")
-    } else {
-        format!(" mux  {backend} ")
-    };
-    let prompt = match state.mode {
-        InputMode::Search => format!("> {}", state.query),
-        InputMode::NewSession => format!("new session: {}", state.prompt),
-        InputMode::Rename => format!("rename: {}", state.prompt),
-        InputMode::ConfirmKill => format!(
-            "kill {}?  enter confirm  esc cancel",
-            state.pending_name.as_deref().unwrap_or("session")
-        ),
-    };
-    let widget = Paragraph::new(prompt).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(title)
-            .border_style(Style::default().fg(Color::Cyan)),
-    );
-    frame.render_widget(widget, area);
+fn panel<'a>(title: Line<'a>, theme: &Theme) -> Block<'a> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.muted))
+        .title(title)
+        .style(Style::default().bg(theme.background).fg(theme.foreground))
 }
 
-fn draw_body(frame: &mut Frame, area: Rect, state: &PickerState, preview: &str) {
+fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'_>) {
+    let mut title_spans = vec![
+        Span::styled(
+            " mux ",
+            Style::default()
+                .fg(ctx.theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {} ", ctx.backend),
+            Style::default().fg(ctx.theme.muted),
+        ),
+        Span::styled(
+            format!("{} ", ctx.theme.name),
+            Style::default().fg(ctx.theme.muted),
+        ),
+    ];
+    if state.loading {
+        title_spans.push(Span::styled(
+            format!("{} ", ctx.icons.spinner(state.spinner_frame)),
+            Style::default().fg(ctx.theme.secondary),
+        ));
+    }
+    let title = Line::from(title_spans);
+
+    let line = match state.mode {
+        InputMode::Search => Line::from(vec![
+            Span::styled(
+                format!(" {} ", ctx.icons.search()),
+                Style::default().fg(ctx.theme.primary),
+            ),
+            Span::styled(
+                state.query.clone(),
+                Style::default().fg(ctx.theme.foreground),
+            ),
+            Span::styled(" ", Style::default().fg(ctx.theme.primary)),
+        ]),
+        InputMode::NewSession => Line::from(vec![
+            Span::styled(" new  ", Style::default().fg(ctx.theme.secondary)),
+            Span::styled(
+                state.prompt.clone(),
+                Style::default().fg(ctx.theme.foreground),
+            ),
+        ]),
+        InputMode::Rename => Line::from(vec![
+            Span::styled(" rename  ", Style::default().fg(ctx.theme.secondary)),
+            Span::styled(
+                state.prompt.clone(),
+                Style::default().fg(ctx.theme.foreground),
+            ),
+        ]),
+        InputMode::ConfirmKill => Line::from(Span::styled(
+            format!(
+                " kill {}?   enter confirm   esc cancel",
+                state.pending_name.as_deref().unwrap_or("session")
+            ),
+            Style::default().fg(ctx.theme.error),
+        )),
+    };
+
+    frame.render_widget(Paragraph::new(line).block(panel(title, ctx.theme)), area);
+}
+
+fn draw_body(
+    frame: &mut Frame,
+    area: Rect,
+    state: &PickerState,
+    preview: &PreviewView,
+    ctx: &DrawCtx<'_>,
+) {
     if state.preview_enabled && area.width >= 60 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
             .split(area);
-        draw_list(frame, cols[0], state);
-        draw_preview(frame, cols[1], preview);
+        draw_list(frame, cols[0], state, ctx);
+        draw_preview(frame, cols[1], preview, state, ctx);
     } else {
-        draw_list(frame, area, state);
+        draw_list(frame, area, state, ctx);
     }
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, state: &PickerState) {
+fn draw_list(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'_>) {
     let inner_height = area.height.saturating_sub(2) as usize;
+    let inner_width = area.width.saturating_sub(2) as usize;
     let start = state
         .selected
         .saturating_sub(inner_height.saturating_sub(1));
     let mut lines = Vec::new();
     if state.matches.is_empty() {
         let message = if state.loading {
-            "finding sessions…"
+            format!(
+                "{}  finding sessions",
+                ctx.icons.spinner(state.spinner_frame)
+            )
         } else if state.query.is_empty() {
-            "no sessions"
+            "no sessions".into()
         } else {
-            "no matches"
+            "no matches".into()
         };
         lines.push(Line::from(Span::styled(
             message,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(ctx.theme.muted),
         )));
     } else {
         for (visible_index, ranked) in state
@@ -95,153 +167,339 @@ fn draw_list(frame: &mut Frame, area: Rect, state: &PickerState) {
                 item,
                 visible_index == state.selected,
                 &ranked.indices,
+                inner_width,
+                ctx,
             ));
         }
     }
-    let widget =
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" sessions "));
-    frame.render_widget(widget, area);
+
+    let count = format!(" {}/{} ", state.matches.len(), state.items.len());
+    let title = Line::from(vec![
+        Span::styled(" sessions ", Style::default().fg(ctx.theme.foreground)),
+        Span::styled(count, Style::default().fg(ctx.theme.muted)),
+    ]);
+    frame.render_widget(Paragraph::new(lines).block(panel(title, ctx.theme)), area);
 }
 
-fn session_line(item: &SessionItem, selected: bool, indices: &[u32]) -> Line<'static> {
-    let icon = display_icon(item);
-    let color = display_color(item);
+fn session_line(
+    item: &SessionItem,
+    selected: bool,
+    indices: &[u32],
+    width: usize,
+    ctx: &DrawCtx<'_>,
+) -> Line<'static> {
+    let bg = if selected {
+        ctx.theme.highlight
+    } else {
+        ctx.theme.background
+    };
+    let icon = ctx.icons.session(item, ctx.backend);
+    let icon_color = session_color(item, ctx.theme);
     let mut spans = vec![
-        Span::styled(
-            if selected { "› " } else { "  " },
-            Style::default().fg(Color::Cyan),
-        ),
-        Span::styled(format!("{icon} "), Style::default().fg(color)),
+        Span::styled(" ", Style::default().bg(bg)),
+        Span::styled(format!("{icon} "), Style::default().fg(icon_color).bg(bg)),
     ];
-    spans.extend(highlighted_name(&item.name, indices, selected));
+    spans.extend(highlighted_name(item, indices, selected, ctx, bg));
     if !["recent", "active", "scratch"].contains(&item.plugin_name.as_str()) {
         spans.push(Span::styled(
-            format!(" ({})", item.plugin_name),
-            Style::default().fg(Color::DarkGray),
+            format!("  {}", item.plugin_name),
+            Style::default().fg(ctx.theme.muted).bg(bg),
+        ));
+    }
+    let used: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+    if used < width {
+        spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(bg),
         ));
     }
     Line::from(spans)
 }
 
-fn highlighted_name(name: &str, indices: &[u32], selected: bool) -> Vec<Span<'static>> {
+fn highlighted_name(
+    item: &SessionItem,
+    indices: &[u32],
+    selected: bool,
+    ctx: &DrawCtx<'_>,
+    bg: ratatui::style::Color,
+) -> Vec<Span<'static>> {
     let base = if selected {
         Style::default()
-            .fg(Color::White)
+            .fg(ctx.theme.foreground)
+            .bg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(ctx.theme.foreground).bg(bg)
     };
+    let hit = Style::default()
+        .fg(ctx.theme.primary)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
     if indices.is_empty() {
-        return vec![Span::styled(name.to_string(), base)];
+        return vec![Span::styled(item.name.clone(), base)];
     }
-    let chars: Vec<char> = name.chars().collect();
+    let chars: Vec<char> = item.name.chars().collect();
     let mut spans = Vec::new();
     let mut current = String::new();
     let mut current_hit = false;
     for (i, ch) in chars.iter().enumerate() {
-        let hit = indices.contains(&(i as u32));
-        if !current.is_empty() && hit != current_hit {
+        let is_hit = indices.contains(&(i as u32));
+        if !current.is_empty() && is_hit != current_hit {
             spans.push(Span::styled(
                 current.clone(),
-                if current_hit {
-                    base.fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                } else {
-                    base
-                },
+                if current_hit { hit } else { base },
             ));
             current.clear();
         }
-        current_hit = hit;
+        current_hit = is_hit;
         current.push(*ch);
     }
     if !current.is_empty() {
-        spans.push(Span::styled(
-            current,
-            if current_hit {
-                base.fg(Color::Yellow).add_modifier(Modifier::BOLD)
-            } else {
-                base
-            },
-        ));
+        spans.push(Span::styled(current, if current_hit { hit } else { base }));
     }
     spans
 }
 
-fn display_icon(item: &SessionItem) -> &'static str {
+fn session_color(item: &SessionItem, theme: &Theme) -> ratatui::style::Color {
     if item.name.contains(" (remote:") {
-        return "↗";
-    }
-    if item.is_current {
-        "→"
-    } else {
-        match item.plugin_name.as_str() {
-            "recent" => "★",
-            "active" => "●",
-            "worktree" if item.is_active => "●",
-            "worktree" => "○",
-            "scratch" if item.name == "assistant-terminal" => "󰚩",
-            "scratch" if item.name == "quick-terminal" => "󰆍",
-            "scratch" => "󱗽",
-            "tmuxinator" => "●",
-            _ => "●",
-        }
-    }
-}
-
-fn display_color(item: &SessionItem) -> Color {
-    if item.name.contains(" (remote:") {
-        return Color::Cyan;
+        return theme.accent;
     }
     match item.plugin_name.as_str() {
-        "recent" => Color::Yellow,
-        "active" => Color::Green,
-        "worktree" => Color::Blue,
-        "scratch" if item.is_active => Color::Green,
-        "scratch" => Color::Blue,
-        "tmuxinator" => Color::DarkGray,
-        _ => Color::Green,
+        "recent" => theme.warning,
+        "worktree" => theme.success,
+        "scratch" => theme.secondary,
+        "tmuxinator" => theme.muted,
+        _ if item.is_current => theme.primary,
+        _ => theme.success,
     }
 }
 
-fn draw_preview(frame: &mut Frame, area: Rect, preview: &str) {
-    let widget = Paragraph::new(preview.to_string())
-        .wrap(Wrap { trim: false })
-        .block(Block::default().borders(Borders::ALL).title(" preview "));
-    frame.render_widget(widget, area);
-}
-
-fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState) {
-    let hint = if let Some(status) = &state.status {
-        status.clone()
+fn draw_preview(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &PreviewView,
+    state: &PickerState,
+    ctx: &DrawCtx<'_>,
+) {
+    let mut lines = Vec::new();
+    if preview.name.is_empty() {
+        lines.push(Line::from(Span::styled(
+            if state.loading {
+                "waiting for a session"
+            } else {
+                "select a session"
+            },
+            Style::default().fg(ctx.theme.muted),
+        )));
     } else {
-        "enter switch   ^x kill   ^r rename   ^n new   ^s start   ^p preview   ? help   esc close"
-            .to_string()
-    };
-    let widget = Paragraph::new(hint).style(Style::default().fg(Color::DarkGray));
-    frame.render_widget(widget, area);
+        let item = state.selected_item();
+        let icon = item
+            .map(|item| ctx.icons.session(item, ctx.backend))
+            .unwrap_or(" ");
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {icon} "), Style::default().fg(ctx.theme.primary)),
+            Span::styled(
+                preview.name.clone(),
+                Style::default()
+                    .fg(ctx.theme.foreground)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {} ", preview.badge),
+                Style::default()
+                    .fg(ctx.theme.background)
+                    .bg(ctx.theme.primary),
+            ),
+            Span::styled(
+                format!(" {} ", preview.plugin),
+                Style::default().fg(ctx.theme.muted),
+            ),
+        ]));
+        if let Some(path) = &preview.path {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!(" {}  ", ctx.icons.folder()),
+                    Style::default().fg(ctx.theme.muted),
+                ),
+                Span::styled(path.clone(), Style::default().fg(ctx.theme.muted)),
+            ]));
+        }
+        if let Some(git) = &preview.git {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!(" {}  ", ctx.icons.branch()),
+                    Style::default().fg(ctx.theme.success),
+                ),
+                Span::styled(git.clone(), Style::default().fg(ctx.theme.success)),
+            ]));
+        }
+        if !preview.windows.is_empty() {
+            lines.push(Line::from(""));
+            for window in &preview.windows {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!(" {}  ", ctx.icons.window()),
+                        Style::default().fg(ctx.theme.accent),
+                    ),
+                    Span::styled(window.clone(), Style::default().fg(ctx.theme.foreground)),
+                ]));
+            }
+        }
+        if !preview.snapshot.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!(" {}  pane", ctx.icons.terminal()),
+                Style::default().fg(ctx.theme.muted),
+            )));
+            for line in &preview.snapshot {
+                lines.push(Line::from(Span::styled(
+                    format!("  {line}"),
+                    Style::default().fg(ctx.theme.foreground),
+                )));
+            }
+        }
+    }
+
+    let title = Line::from(Span::styled(
+        " preview ",
+        Style::default().fg(ctx.theme.foreground),
+    ));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(panel(title, ctx.theme)),
+        area,
+    );
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
-    let popup = centered(area, 64, 16);
-    frame.render_widget(Clear, popup);
-    let text = "\
-enter     switch to the selected session
-^x        kill session
-^r        rename session
-^n        create a new session
-^s        start an inactive project in the background
-^p        toggle preview
-?         close this help
-esc       close the picker
-
-★ previous    ● active    → current    ○ worktree    ↗ remote";
-    let widget = Paragraph::new(text).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" help ")
-            .border_style(Style::default().fg(Color::Cyan)),
+fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'_>) {
+    if let Some(status) = &state.status {
+        frame.render_widget(
+            Paragraph::new(status.clone()).style(Style::default().fg(ctx.theme.warning)),
+            area,
+        );
+        return;
+    }
+    let chips = [
+        (ctx.icons.enter(), "enter", "switch"),
+        (ctx.icons.kill(), "^x", "kill"),
+        (ctx.icons.rename(), "^r", "rename"),
+        (ctx.icons.new_session(), "^n", "new"),
+        (ctx.icons.start(), "^s", "start"),
+        (ctx.icons.preview(), "^p", "preview"),
+        (ctx.icons.help(), "?", "help"),
+        (ctx.icons.close(), "esc", "close"),
+    ];
+    let mut spans = Vec::new();
+    for (icon, key, label) in chips {
+        spans.push(Span::styled(
+            format!(" {icon} {key} "),
+            Style::default()
+                .fg(ctx.theme.foreground)
+                .bg(ctx.theme.highlight)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {label}  "),
+            Style::default()
+                .fg(ctx.theme.muted)
+                .bg(ctx.theme.background),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(ctx.theme.background)),
+        area,
     );
-    frame.render_widget(widget, popup);
+}
+
+fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
+    let popup = centered(area, 62, 16);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(ctx.theme.surface)),
+        popup,
+    );
+    let rows = [
+        (ctx.icons.enter(), "enter", "switch to the selected session"),
+        (ctx.icons.kill(), "^x", "kill session"),
+        (ctx.icons.rename(), "^r", "rename session"),
+        (ctx.icons.new_session(), "^n", "create a new session"),
+        (ctx.icons.start(), "^s", "start an inactive project"),
+        (ctx.icons.preview(), "^p", "toggle preview"),
+        (ctx.icons.help(), "?", "close this help"),
+        (ctx.icons.close(), "esc", "close the picker"),
+    ];
+    let mut lines = Vec::new();
+    for (icon, key, label) in rows {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {icon} {key:<5} "),
+                Style::default()
+                    .fg(ctx.theme.background)
+                    .bg(ctx.theme.primary),
+            ),
+            Span::styled(
+                format!("  {label}"),
+                Style::default().fg(ctx.theme.foreground),
+            ),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!(
+            " {} previous   {} current   {} worktree   {} remote",
+            ctx.icons.session(
+                &SessionItem::new(
+                    "x".into(),
+                    "recent".into(),
+                    0,
+                    crate::core::session::SessionMetadata::new("recent".into())
+                ),
+                ctx.backend
+            ),
+            ctx.icons.session(
+                &{
+                    let mut item = SessionItem::new(
+                        "x".into(),
+                        "active".into(),
+                        10,
+                        crate::core::session::SessionMetadata::new("active".into()),
+                    );
+                    item.is_current = true;
+                    item
+                },
+                ctx.backend
+            ),
+            ctx.icons.session(
+                &SessionItem::new(
+                    "x".into(),
+                    "worktree".into(),
+                    5,
+                    crate::core::session::SessionMetadata::new("worktree".into())
+                ),
+                ctx.backend
+            ),
+            ctx.icons.session(
+                &SessionItem::new(
+                    "x (remote:studio)".into(),
+                    "active".into(),
+                    10,
+                    crate::core::session::SessionMetadata::new("active".into())
+                ),
+                ctx.backend
+            ),
+        ),
+        Style::default().fg(ctx.theme.muted),
+    )));
+
+    let title = Line::from(Span::styled(
+        " help ",
+        Style::default().fg(ctx.theme.primary),
+    ));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(panel(title, ctx.theme).border_style(Style::default().fg(ctx.theme.primary))),
+        popup,
+    );
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

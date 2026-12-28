@@ -7,13 +7,24 @@ const CACHE_TTL: Duration = Duration::from_secs(8);
 const MAX_CAPTURE_LINES: usize = 10;
 
 #[derive(Debug, Clone)]
+pub struct PreviewView {
+    pub name: String,
+    pub plugin: String,
+    pub badge: String,
+    pub path: Option<String>,
+    pub git: Option<String>,
+    pub windows: Vec<String>,
+    pub snapshot: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct PreviewCache {
     entries: HashMap<String, CachedPreview>,
 }
 
 #[derive(Debug, Clone)]
 struct CachedPreview {
-    text: String,
+    view: PreviewView,
     stored_at: Instant,
 }
 
@@ -32,17 +43,17 @@ impl Default for PreviewCache {
 }
 
 impl PreviewCache {
-    pub fn get(&self, name: &str) -> Option<&str> {
-        self.entries.get(name).and_then(|entry| {
-            (entry.stored_at.elapsed() < CACHE_TTL).then_some(entry.text.as_str())
-        })
+    pub fn get(&self, name: &str) -> Option<&PreviewView> {
+        self.entries
+            .get(name)
+            .and_then(|entry| (entry.stored_at.elapsed() < CACHE_TTL).then_some(&entry.view))
     }
 
-    pub fn insert(&mut self, name: String, text: String) {
+    pub fn insert(&mut self, name: String, view: PreviewView) {
         self.entries.insert(
             name,
             CachedPreview {
-                text,
+                view,
                 stored_at: Instant::now(),
             },
         );
@@ -53,32 +64,48 @@ impl PreviewCache {
     }
 }
 
-pub fn summarize_preview(item: &SessionItem, raw: &str) -> String {
-    let mut lines = Vec::new();
-    lines.push(item.name.clone());
-    lines.push(format!("type  {}", item.plugin_name));
-    if item.is_current {
-        lines.push("state current".to_string());
-    } else if item.plugin_name == "recent" {
-        lines.push("state previous".to_string());
-    } else if item.metadata.exists || item.is_active {
-        lines.push("state active".to_string());
-    } else {
-        lines.push("state inactive".to_string());
+pub fn build_preview(
+    item: &SessionItem,
+    raw: &str,
+    path: Option<String>,
+    git: Option<String>,
+    windows: Vec<String>,
+) -> PreviewView {
+    PreviewView {
+        name: item.name.clone(),
+        plugin: item.plugin_name.clone(),
+        badge: preview_badge(item),
+        path: path.or_else(|| item.metadata.path.clone()),
+        git,
+        windows,
+        snapshot: extract_useful_lines(raw),
     }
-    if let Some(path) = &item.metadata.path {
-        lines.push(format!("path  {path}"));
-    }
-    if item.name.contains(" (remote:") {
-        lines.push("host  remote".to_string());
-    }
+}
 
-    let useful = extract_useful_lines(raw);
-    if !useful.is_empty() {
-        lines.push(String::new());
-        lines.extend(useful);
+pub fn loading_preview(item: &SessionItem) -> PreviewView {
+    PreviewView {
+        name: item.name.clone(),
+        plugin: item.plugin_name.clone(),
+        badge: preview_badge(item),
+        path: item.metadata.path.clone(),
+        git: None,
+        windows: Vec::new(),
+        snapshot: vec!["loading preview…".into()],
     }
-    lines.join("\n")
+}
+
+fn preview_badge(item: &SessionItem) -> String {
+    if item.name.contains(" (remote:") {
+        "remote".into()
+    } else if item.is_current {
+        "current".into()
+    } else if item.plugin_name == "recent" {
+        "previous".into()
+    } else if item.metadata.exists || item.is_active {
+        item.plugin_name.clone()
+    } else {
+        format!("{} · inactive", item.plugin_name)
+    }
 }
 
 fn extract_useful_lines(raw: &str) -> Vec<String> {
@@ -101,11 +128,14 @@ fn extract_useful_lines(raw: &str) -> Vec<String> {
 }
 
 fn looks_like_picker_chrome(line: &str) -> bool {
-    line.contains("mux  tmux")
-        || line.contains("mux  rex")
-        || line.starts_with("┌ ")
-        || line.starts_with("└")
-        || line.contains("enter switch")
+    line.contains("mux")
+        && (line.contains("tmux") || line.contains("rex") || line.contains("sessions"))
+        || line.starts_with('╭')
+        || line.starts_with('╰')
+        || line.starts_with('┌')
+        || line.starts_with('└')
+        || line.contains("switch")
+            && (line.contains("kill") || line.contains("preview") || line.contains("help"))
 }
 
 fn is_noise(line: &str) -> bool {
@@ -138,6 +168,34 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
+pub async fn git_summary(path: &str) -> Option<String> {
+    let branch = tokio::process::Command::new("git")
+        .args(["-C", path, "branch", "--show-current"])
+        .output()
+        .await
+        .ok()?;
+    if !branch.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    if branch.is_empty() {
+        return None;
+    }
+    let dirty = tokio::process::Command::new("git")
+        .args(["-C", path, "status", "--porcelain"])
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| !output.stdout.is_empty())
+        .unwrap_or(false);
+    Some(if dirty {
+        format!("{branch} · dirty")
+    } else {
+        format!("{branch} · clean")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,19 +211,35 @@ mod tests {
         );
         let raw =
             "\x1b[1;32m● notes\x1b[0m (2 windows)\n────────\nvim notes.md\n:w\n\ncargo test\n";
-        let summary = summarize_preview(&item, raw);
-        assert!(summary.contains("notes"));
-        assert!(summary.contains("vim notes.md"));
-        assert!(summary.contains("cargo test"));
-        assert!(!summary.contains("windows)"));
+        let view = build_preview(
+            &item,
+            raw,
+            Some("/tmp/notes".into()),
+            None,
+            vec!["1: editor".into()],
+        );
+        assert_eq!(view.name, "notes");
+        assert!(view
+            .snapshot
+            .iter()
+            .any(|line| line.contains("vim notes.md")));
+        assert!(view.snapshot.iter().any(|line| line.contains("cargo test")));
+        assert!(!view.snapshot.iter().any(|line| line.contains("windows)")));
+        assert_eq!(view.windows, vec!["1: editor"]);
     }
 
     #[test]
     fn cache_returns_fresh_entries() {
         let mut cache = PreviewCache::new();
-        cache.insert("notes".into(), "hello".into());
-        assert_eq!(cache.get("notes"), Some("hello"));
+        let item = SessionItem::new(
+            "notes".into(),
+            "active".into(),
+            10,
+            SessionMetadata::new("active".into()),
+        );
+        cache.insert("notes".into(), loading_preview(&item));
+        assert_eq!(cache.get("notes").unwrap().name, "notes");
         cache.invalidate("notes");
-        assert_eq!(cache.get("notes"), None);
+        assert!(cache.get("notes").is_none());
     }
 }

@@ -44,6 +44,9 @@ pub trait SessionBackend: Send + Sync {
     async fn rename_session(&self, session: &str, label: &str) -> Result<()>;
     async fn capture_session(&self, session: &str) -> Result<String>;
     async fn get_session_info(&self, session: &str) -> Result<(u32, bool)>;
+    async fn list_windows(&self, _session: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     async fn create_project(&self, _project: &TmuxinatorProject) -> Result<()> {
         Err(anyhow::anyhow!(
             "{} does not support native project creation",

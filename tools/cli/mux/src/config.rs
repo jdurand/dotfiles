@@ -33,6 +33,12 @@ pub struct UiSettings {
     pub popup_height: String,
     pub preview_position: String,
     pub show_plugin_names: bool,
+    #[serde(default = "default_true")]
+    pub icons: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -55,6 +61,7 @@ impl Default for UiSettings {
             popup_height: "40%".to_string(),
             preview_position: "right:50%:wrap".to_string(),
             show_plugin_names: false,
+            icons: true,
         }
     }
 }

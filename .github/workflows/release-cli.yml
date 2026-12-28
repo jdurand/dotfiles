@@ -1,0 +1,174 @@
+# Per-tool GitHub Releases for crates under tools/cli.
+# Today this workflow publishes mux when a mux-v* tag is pushed. A later tool
+# can copy the same jobs and change TOOL, TAG_PREFIX, and MANIFEST.
+name: Release CLI tools
+
+on:
+  push:
+    tags:
+      - "mux-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. mux-v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TOOL: mux
+  TAG_PREFIX: mux-v
+  MANIFEST: tools/cli/mux/Cargo.toml
+  CHANGELOG: tools/cli/mux/CHANGELOG.md
+  BINARY: mux-session-manager
+  RELEASE_TAG_PATTERN: '^mux-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+
+jobs:
+  verify:
+    name: Check tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+          if ! printf '%s\n' "$tag" | grep -Eqx "$RELEASE_TAG_PATTERN"; then
+            printf 'release tag must match %s<major>.<minor>.<patch>[-<prerelease>]\n' "$TAG_PREFIX" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - id: version
+        name: Verify tag version
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#"$TAG_PREFIX"}"
+          cargo_ver="$(sed -n 's/^version = "\(.*\)"/\1/p' "$MANIFEST" | head -n 1)"
+          if [ "$ver" != "$cargo_ver" ]; then
+            printf 'tag %s (%s) does not match %s version %s\n' "$TAG" "$ver" "$MANIFEST" "$cargo_ver" >&2
+            exit 1
+          fi
+          sha="$(git rev-parse --verify HEAD)"
+          printf 'version=%s\n' "$ver" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.triple }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            triple: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+          - os: macos-15
+            triple: x86_64-apple-darwin
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            triple: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            triple: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build and pack
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path "$MANIFEST" --bins --target "${{ matrix.target }}"
+          bin="tools/cli/mux/target/${{ matrix.target }}/release/${BINARY}"
+          test -f "$bin"
+          ver="${{ needs.verify.outputs.version }}"
+          name="${TAG_PREFIX}${ver}-${{ matrix.triple }}.tar.gz"
+          stage="$(mktemp -d)"
+          cp "$bin" "${stage}/${BINARY}"
+          tar -C "$stage" -czf "$name" "$BINARY"
+          echo "packed ${name}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mux-${{ matrix.triple }}
+          path: mux-v*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mux-*
+          merge-multiple: true
+      - name: Checksums and release notes
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("${TAG_PREFIX}${VERSION}-"*.tar.gz)
+          if [ "${#files[@]}" -ne 4 ]; then
+            printf 'expected 4 archives, found %s\n' "${#files[@]}" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { capture = 1 }
+            capture && /^## / && $0 !~ "^## \\[" ver "\\]" { exit }
+            capture { print }
+          ' "$CHANGELOG" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf 'mux %s\n' "$VERSION" > release-notes.md
+          fi
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          target_commitish: ${{ needs.verify.outputs.sha }}
+          name: mux ${{ needs.verify.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+          files: |
+            mux-v*.tar.gz
+            SHA256SUMS
+          fail_on_unmatched_files: true

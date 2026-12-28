@@ -261,10 +261,14 @@ fish -c '
 '
 
 # Install custom tools
-# mux-session-manager (tmux-session-manager compatibility binary)
+# mux-session-manager (mux and tmux-session-manager aliases) into ~/.local/bin.
+# Prefer a GitHub Release when one exists; otherwise build from this checkout.
 if [ -d "tools/cli/mux" ]; then
   info "$(command -v mux-session-manager >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') mux-session-manager..."
-  cd tools/cli/mux && cargo install --path . && cd - || { echo "Failed to install mux-session-manager"; exit 1; }
+  if ! PREFIX="$HOME/.local/bin" tools/cli/mux/install-release.sh; then
+    info "No mux GitHub Release yet; building from source..."
+    PREFIX="$HOME/.local/bin" tools/cli/mux/install.sh || { echo "Failed to install mux-session-manager"; exit 1; }
+  fi
 fi
 
 # Check for +sketchybar option

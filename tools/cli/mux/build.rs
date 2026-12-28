@@ -21,6 +21,10 @@ fn main() {
     let build_time = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
     println!("cargo:rustc-env=BUILD_TIME={}", build_time);
 
+    if let Ok(target) = std::env::var("TARGET") {
+        println!("cargo:rustc-env=TARGET={target}");
+    }
+
     println!("cargo:rerun-if-changed=src/");
     println!("cargo:rerun-if-changed=Cargo.toml");
 }

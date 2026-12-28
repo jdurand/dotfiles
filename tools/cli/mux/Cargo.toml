@@ -6,6 +6,10 @@ authors = ["Jim Durand <hello@jdurand.com>"]
 description = "High-performance terminal multiplexer session manager"
 
 [[bin]]
+name = "mux"
+path = "src/main.rs"
+
+[[bin]]
 name = "mux-session-manager"
 path = "src/main.rs"
 
@@ -32,10 +36,16 @@ ratatui = "0.29"
 crossterm = "0.28"
 nucleo-matcher = "0.3"
 unicode-width = "0.2"
+cli-update = { path = "../update" }
 
 [dependencies.uuid]
 version = "1.0"
 features = ["v4", "serde"]
+
+[dev-dependencies]
+flate2 = "1"
+sha2 = "0.10"
+tar = "0.4"
 
 [build-dependencies]
 chrono = { version = "0.4", features = ["serde"] }

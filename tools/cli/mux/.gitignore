@@ -1,7 +1,6 @@
 # Rust build artifacts
 /target/
 /bin/
-Cargo.lock
 
 # Debug files
 *.pdb

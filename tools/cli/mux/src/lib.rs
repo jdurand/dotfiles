@@ -2,6 +2,7 @@ pub mod config;
 pub mod core;
 pub mod picker;
 pub mod plugins;
+pub mod update;
 
 // Re-export commonly used items for testing
 pub use config::Config;

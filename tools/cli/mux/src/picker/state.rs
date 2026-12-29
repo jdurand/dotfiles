@@ -108,8 +108,11 @@ impl PickerState {
     }
 
     pub fn replace_remote_sessions(&mut self, remotes: Vec<SessionItem>) {
+        let selected_name = self.selected_item().map(|item| item.name.clone());
         self.items.retain(|item| !item.name.contains(" (remote:"));
+        self.refilter();
         self.merge_sessions(remotes);
+        self.restore_selection(selected_name);
     }
 
     pub fn push_query_char(&mut self, ch: char) {
@@ -247,5 +250,19 @@ mod tests {
             item("notes", "active", 10, 2),
         ]);
         assert_eq!(state.selected_item().unwrap().name, "dotfiles");
+    }
+
+    #[test]
+    fn remote_refresh_keeps_the_selected_session() {
+        let mut state = PickerState::new(true);
+        state.merge_sessions(vec![
+            item("dotfiles", "recent", 0, 3),
+            item("notes", "active", 10, 2),
+            item("api (remote:studio)", "active", 10, 1),
+        ]);
+        state.move_selection(1);
+        let selected = state.selected_item().unwrap().name.clone();
+        state.replace_remote_sessions(vec![item("api (remote:studio)", "active", 10, 1)]);
+        assert_eq!(state.selected_item().unwrap().name, selected);
     }
 }

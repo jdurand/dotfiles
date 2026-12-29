@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -130,16 +131,14 @@ impl RexClient {
     }
 
     async fn local_session_list(&self) -> Result<Value> {
-        {
-            let cache = self.list_cache.lock().await;
-            if let Some((stored_at, value)) = cache.as_ref() {
-                if stored_at.elapsed() < StdDuration::from_millis(1500) {
-                    return Ok(value.clone());
-                }
+        let mut cache = self.list_cache.lock().await;
+        if let Some((stored_at, value)) = cache.as_ref() {
+            if stored_at.elapsed() < StdDuration::from_millis(1500) {
+                return Ok(value.clone());
             }
         }
         let listed = self.json(&["ls", "--json"]).await?;
-        *self.list_cache.lock().await = Some((std::time::Instant::now(), listed.clone()));
+        *cache = Some((std::time::Instant::now(), listed.clone()));
         Ok(listed)
     }
 
@@ -279,20 +278,35 @@ impl RexClient {
         }
     }
 
-    async fn fetch_remote_sessions(binary: String, remotes: Vec<RexRemote>) -> Vec<TmuxSession> {
+    async fn fetch_remote_sessions(&self) -> Vec<TmuxSession> {
+        let cached = self.cached_sessions();
         let mut requests = JoinSet::new();
-        for remote in remotes {
-            requests.spawn(Self::remote_sessions(binary.clone(), remote));
+        for remote in self.remotes.clone() {
+            let binary = self.binary.clone();
+            requests.spawn(async move {
+                let host = remote.name.clone();
+                let result = Self::remote_sessions(binary, remote).await.ok();
+                (host, result)
+            });
         }
-        let mut sessions = Vec::new();
-        let mut succeeded = false;
-        while let Some(result) = requests.join_next().await {
-            if let Ok(Ok(remote_sessions)) = result {
-                succeeded = true;
-                sessions.extend(remote_sessions);
+
+        let mut refreshed = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(joined) = requests.join_next().await {
+            if let Ok((host, result)) = joined {
+                seen.insert(host.clone());
+                refreshed.push((host, result));
             }
         }
-        if succeeded {
+        for remote in &self.remotes {
+            if !seen.contains(&remote.name) {
+                refreshed.push((remote.name.clone(), None));
+            }
+        }
+
+        let any_success = refreshed.iter().any(|(_, result)| result.is_some());
+        let sessions = merge_remote_listings(cached, refreshed);
+        if any_success {
             Self::write_cached_sessions(&sessions).await;
         }
         sessions
@@ -564,7 +578,7 @@ impl SessionBackend for RexClient {
     }
 
     async fn get_remote_sessions(&self) -> Result<Vec<TmuxSession>> {
-        Ok(Self::fetch_remote_sessions(self.binary.clone(), self.remotes.clone()).await)
+        Ok(self.fetch_remote_sessions().await)
     }
 
     fn cached_remote_sessions(&self) -> Vec<TmuxSession> {
@@ -730,6 +744,33 @@ impl SessionBackend for RexClient {
     }
 }
 
+fn remote_host(name: &str) -> Option<&str> {
+    name.rsplit_once(" (remote:")
+        .and_then(|(_, host)| host.strip_suffix(')'))
+}
+
+fn merge_remote_listings(
+    cached: Vec<TmuxSession>,
+    refreshed: Vec<(String, Option<Vec<TmuxSession>>)>,
+) -> Vec<TmuxSession> {
+    let mut sessions = Vec::new();
+    let mut failed_hosts = HashSet::new();
+    for (host, result) in refreshed {
+        match result {
+            Some(host_sessions) => sessions.extend(host_sessions),
+            None => {
+                failed_hosts.insert(host);
+            }
+        }
+    }
+    for session in cached {
+        if remote_host(&session.name).is_some_and(|host| failed_hosts.contains(host)) {
+            sessions.push(session);
+        }
+    }
+    sessions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,5 +805,47 @@ mod tests {
             None
         );
         assert_eq!(previous("session:b", &scratch), None);
+    }
+
+    fn remote_session(name: &str) -> TmuxSession {
+        TmuxSession {
+            id: name.into(),
+            name: name.into(),
+            last_attached: Utc::now(),
+            windows: 1,
+            attached: false,
+            current_path: None,
+        }
+    }
+
+    #[test]
+    fn failed_remote_hosts_keep_their_cached_sessions() {
+        let cached = vec![
+            remote_session("api (remote:studio)"),
+            remote_session("web (remote:office)"),
+        ];
+        let merged = merge_remote_listings(
+            cached,
+            vec![
+                (
+                    "studio".into(),
+                    Some(vec![remote_session("notes (remote:studio)")]),
+                ),
+                ("office".into(), None),
+            ],
+        );
+        let names: Vec<_> = merged.iter().map(|session| session.name.as_str()).collect();
+        assert!(names.contains(&"notes (remote:studio)"));
+        assert!(names.contains(&"web (remote:office)"));
+        assert!(!names.contains(&"api (remote:studio)"));
+    }
+
+    #[test]
+    fn successful_empty_remote_listing_drops_that_host() {
+        let merged = merge_remote_listings(
+            vec![remote_session("api (remote:studio)")],
+            vec![("studio".into(), Some(Vec::new()))],
+        );
+        assert!(merged.is_empty());
     }
 }

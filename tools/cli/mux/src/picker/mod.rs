@@ -5,6 +5,8 @@ pub mod render;
 pub mod state;
 pub mod theme;
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,14 +34,87 @@ use crate::plugins::PluginManager;
 
 enum PickerEvent {
     Input(Event),
-    Sessions(Vec<SessionItem>),
-    Replace(Vec<SessionItem>),
-    Remotes(Vec<SessionItem>),
-    ReplaceRemotes(Vec<SessionItem>),
-    Failed(String),
-    Loaded,
-    Preview { name: String, view: PreviewView },
-    Context(SessionContext),
+    Sessions {
+        generation: u64,
+        sessions: Vec<SessionItem>,
+    },
+    Replace {
+        generation: u64,
+        sessions: Vec<SessionItem>,
+    },
+    Remotes {
+        generation: u64,
+        sessions: Vec<SessionItem>,
+    },
+    ReplaceRemotes {
+        generation: u64,
+        sessions: Vec<SessionItem>,
+    },
+    Failed {
+        generation: u64,
+        error: String,
+    },
+    Loaded {
+        generation: u64,
+    },
+    Preview {
+        name: String,
+        view: PreviewView,
+    },
+    Context {
+        generation: u64,
+        context: SessionContext,
+    },
+}
+
+struct PickerRuntime<'a> {
+    plugin_manager: &'a Arc<PluginManager>,
+    backend: &'a Arc<dyn SessionBackend>,
+    context: &'a mut SessionContext,
+    cache: &'a mut PreviewCache,
+    tx: &'a mpsc::UnboundedSender<PickerEvent>,
+    discovery: &'a mut DiscoveryHandle,
+}
+
+struct DiscoveryHandle {
+    generation: Arc<AtomicU64>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl DiscoveryHandle {
+    fn current(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn restart(
+        &mut self,
+        plugin_manager: Arc<PluginManager>,
+        backend: Arc<dyn SessionBackend>,
+        tx: mpsc::UnboundedSender<PickerEvent>,
+        stream: bool,
+    ) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.task = Some(if stream {
+            spawn_discovery(
+                plugin_manager,
+                backend,
+                tx,
+                generation,
+                self.generation.clone(),
+            )
+        } else {
+            spawn_refresh(
+                plugin_manager,
+                backend,
+                tx,
+                generation,
+                self.generation.clone(),
+            )
+        });
+    }
 }
 
 struct TerminalGuard;
@@ -75,6 +150,7 @@ pub async fn run(
         snapshot: Vec::new(),
     };
     let mut cache = PreviewCache::new();
+    let mut preview_inflight = HashSet::new();
     let started = Instant::now();
     let draw_ctx = DrawCtx {
         theme: &theme,
@@ -87,7 +163,11 @@ pub async fn run(
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_input_thread(tx.clone());
-    spawn_discovery(plugin_manager.clone(), backend.clone(), tx.clone());
+    let mut discovery = DiscoveryHandle {
+        generation: Arc::new(AtomicU64::new(0)),
+        task: None,
+    };
+    discovery.restart(plugin_manager.clone(), backend.clone(), tx.clone(), true);
 
     let mut context = SessionContext::new();
     let mut preview_deadline: Option<Instant> = None;
@@ -112,12 +192,17 @@ pub async fn run(
                         if handle_key(
                             key,
                             &mut state,
-                            &plugin_manager,
-                            &backend,
-                            &mut context,
-                            &mut cache,
-                            &tx,
-                        ).await? {
+                            PickerRuntime {
+                                plugin_manager: &plugin_manager,
+                                backend: &backend,
+                                context: &mut context,
+                                cache: &mut cache,
+                                tx: &tx,
+                                discovery: &mut discovery,
+                            },
+                        )
+                        .await?
+                        {
                             break;
                         }
                         schedule_preview(
@@ -126,70 +211,114 @@ pub async fn run(
                             &mut preview_target,
                             &mut preview_view,
                             &cache,
+                            &preview_inflight,
                         );
                         dirty = true;
                     }
                     PickerEvent::Input(Event::Resize(_, _)) => dirty = true,
                     PickerEvent::Input(_) => {}
-                    PickerEvent::Context(next) => {
-                        context = next;
+                    PickerEvent::Context {
+                        generation,
+                        context: next,
+                    } => {
+                        if generation == discovery.current() {
+                            context = next;
+                        }
                     }
-                    PickerEvent::Sessions(sessions) => {
-                        state.merge_sessions(sessions);
-                        schedule_preview(
-                            &state,
-                            &mut preview_deadline,
-                            &mut preview_target,
-                            &mut preview_view,
-                            &cache,
-                        );
-                        dirty = true;
+                    PickerEvent::Sessions {
+                        generation,
+                        sessions,
+                    } => {
+                        if generation == discovery.current() {
+                            state.merge_sessions(sessions);
+                            schedule_preview(
+                                &state,
+                                &mut preview_deadline,
+                                &mut preview_target,
+                                &mut preview_view,
+                                &cache,
+                                &preview_inflight,
+                            );
+                            dirty = true;
+                        }
                     }
-                    PickerEvent::Replace(sessions) => {
-                        state.replace_sessions(sessions);
-                        schedule_preview(
-                            &state,
-                            &mut preview_deadline,
-                            &mut preview_target,
-                            &mut preview_view,
-                            &cache,
-                        );
-                        dirty = true;
+                    PickerEvent::Replace {
+                        generation,
+                        sessions,
+                    } => {
+                        if generation == discovery.current() {
+                            let remotes: Vec<_> = state
+                                .items
+                                .iter()
+                                .filter(|item| item.name.contains(" (remote:"))
+                                .cloned()
+                                .collect();
+                            state.replace_sessions(sessions);
+                            if !remotes.is_empty() {
+                                state.merge_sessions(remotes);
+                            }
+                            schedule_preview(
+                                &state,
+                                &mut preview_deadline,
+                                &mut preview_target,
+                                &mut preview_view,
+                                &cache,
+                                &preview_inflight,
+                            );
+                            dirty = true;
+                        }
                     }
-                    PickerEvent::Remotes(sessions) => {
-                        add_remote_context(&mut context, &sessions);
-                        state.merge_sessions(sessions);
-                        schedule_preview(
-                            &state,
-                            &mut preview_deadline,
-                            &mut preview_target,
-                            &mut preview_view,
-                            &cache,
-                        );
-                        dirty = true;
+                    PickerEvent::Remotes {
+                        generation,
+                        sessions,
+                    } => {
+                        if generation == discovery.current() {
+                            add_remote_context(&mut context, &sessions);
+                            state.merge_sessions(sessions);
+                            schedule_preview(
+                                &state,
+                                &mut preview_deadline,
+                                &mut preview_target,
+                                &mut preview_view,
+                                &cache,
+                                &preview_inflight,
+                            );
+                            dirty = true;
+                        }
                     }
-                    PickerEvent::ReplaceRemotes(sessions) => {
-                        add_remote_context(&mut context, &sessions);
-                        state.replace_remote_sessions(sessions);
-                        schedule_preview(
-                            &state,
-                            &mut preview_deadline,
-                            &mut preview_target,
-                            &mut preview_view,
-                            &cache,
-                        );
-                        dirty = true;
+                    PickerEvent::ReplaceRemotes {
+                        generation,
+                        sessions,
+                    } => {
+                        if generation == discovery.current() {
+                            add_remote_context(&mut context, &sessions);
+                            state.replace_remote_sessions(sessions);
+                            schedule_preview(
+                                &state,
+                                &mut preview_deadline,
+                                &mut preview_target,
+                                &mut preview_view,
+                                &cache,
+                                &preview_inflight,
+                            );
+                            dirty = true;
+                        }
                     }
-                    PickerEvent::Failed(error) => {
-                        state.loading = false;
-                        state.status = Some(error);
-                        dirty = true;
+                    PickerEvent::Failed { generation, error } => {
+                        if generation == discovery.current() {
+                            state.loading = false;
+                            state.status = Some(error);
+                            dirty = true;
+                        }
                     }
-                    PickerEvent::Loaded => {
-                        state.loading = false;
-                        dirty = true;
+                    PickerEvent::Loaded { generation } => {
+                        if generation == discovery.current() {
+                            state.loading = false;
+                            dirty = true;
+                        }
                     }
                     PickerEvent::Preview { name, view } => {
+                        preview_inflight.remove(&name);
                         cache.insert(name.clone(), view.clone());
                         if state.selected_item().map(|item| item.name.as_str())
                             == Some(name.as_str())
@@ -211,9 +340,17 @@ pub async fn run(
                         if let Some(cached) = cache.get(&name) {
                             preview_view = cached.clone();
                             dirty = true;
+                        } else if preview_inflight.contains(&name) {
+                            if let Some(item) =
+                                state.items.iter().find(|item| item.name == name)
+                            {
+                                preview_view = loading_preview(item);
+                                dirty = true;
+                            }
                         } else if let Some(item) =
                             state.items.iter().find(|item| item.name == name).cloned()
                         {
+                            preview_inflight.insert(name);
                             spawn_preview(
                                 plugin_manager.clone(),
                                 backend.clone(),
@@ -261,36 +398,189 @@ fn spawn_discovery(
     plugin_manager: Arc<PluginManager>,
     backend: Arc<dyn SessionBackend>,
     tx: mpsc::UnboundedSender<PickerEvent>,
-) {
+    generation: u64,
+    current: Arc<AtomicU64>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let context = match backend.get_session_context().await {
             Ok(context) => context,
             Err(error) => {
-                let _ = tx.send(PickerEvent::Failed(format!(
-                    "could not list sessions: {error}"
-                )));
+                send_if_current(
+                    &tx,
+                    &current,
+                    generation,
+                    PickerEvent::Failed {
+                        generation,
+                        error: format!("could not list sessions: {error}"),
+                    },
+                );
                 return;
             }
         };
-        let _ = tx.send(PickerEvent::Context(context.clone()));
+        send_if_current(
+            &tx,
+            &current,
+            generation,
+            PickerEvent::Context {
+                generation,
+                context: context.clone(),
+            },
+        );
 
         let cached_remotes = backend.cached_remote_sessions();
         if !cached_remotes.is_empty() {
-            let _ = tx.send(PickerEvent::Remotes(remote_items(cached_remotes)));
+            send_if_current(
+                &tx,
+                &current,
+                generation,
+                PickerEvent::Remotes {
+                    generation,
+                    sessions: remote_items(cached_remotes),
+                },
+            );
         }
 
         plugin_manager
             .discover_streaming(&context, |sessions| {
-                let _ = tx.send(PickerEvent::Sessions(sessions));
+                send_if_current(
+                    &tx,
+                    &current,
+                    generation,
+                    PickerEvent::Sessions {
+                        generation,
+                        sessions,
+                    },
+                );
             })
             .await;
 
-        if let Ok(remotes) = backend.get_remote_sessions().await {
-            let _ = tx.send(PickerEvent::ReplaceRemotes(remote_items(remotes)));
+        if current.load(Ordering::SeqCst) != generation {
+            return;
         }
 
-        let _ = tx.send(PickerEvent::Loaded);
-    });
+        if let Ok(remotes) = backend.get_remote_sessions().await {
+            send_if_current(
+                &tx,
+                &current,
+                generation,
+                PickerEvent::ReplaceRemotes {
+                    generation,
+                    sessions: remote_items(remotes),
+                },
+            );
+        }
+
+        send_if_current(
+            &tx,
+            &current,
+            generation,
+            PickerEvent::Loaded { generation },
+        );
+    })
+}
+
+fn spawn_refresh(
+    plugin_manager: Arc<PluginManager>,
+    backend: Arc<dyn SessionBackend>,
+    tx: mpsc::UnboundedSender<PickerEvent>,
+    generation: u64,
+    current: Arc<AtomicU64>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let context = match backend.get_session_context().await {
+            Ok(context) => context,
+            Err(error) => {
+                send_if_current(
+                    &tx,
+                    &current,
+                    generation,
+                    PickerEvent::Failed {
+                        generation,
+                        error: format!("could not list sessions: {error}"),
+                    },
+                );
+                return;
+            }
+        };
+        send_if_current(
+            &tx,
+            &current,
+            generation,
+            PickerEvent::Context {
+                generation,
+                context: context.clone(),
+            },
+        );
+
+        match plugin_manager.discover_all_sessions(&context).await {
+            Ok(sessions) => send_if_current(
+                &tx,
+                &current,
+                generation,
+                PickerEvent::Replace {
+                    generation,
+                    sessions,
+                },
+            ),
+            Err(error) => send_if_current(
+                &tx,
+                &current,
+                generation,
+                PickerEvent::Failed {
+                    generation,
+                    error: format!("could not refresh sessions: {error}"),
+                },
+            ),
+        }
+
+        if current.load(Ordering::SeqCst) != generation {
+            return;
+        }
+
+        match backend.get_remote_sessions().await {
+            Ok(remotes) => send_if_current(
+                &tx,
+                &current,
+                generation,
+                PickerEvent::ReplaceRemotes {
+                    generation,
+                    sessions: remote_items(remotes),
+                },
+            ),
+            Err(_) => {
+                let cached = backend.cached_remote_sessions();
+                if !cached.is_empty() {
+                    send_if_current(
+                        &tx,
+                        &current,
+                        generation,
+                        PickerEvent::Remotes {
+                            generation,
+                            sessions: remote_items(cached),
+                        },
+                    );
+                }
+            }
+        }
+
+        send_if_current(
+            &tx,
+            &current,
+            generation,
+            PickerEvent::Loaded { generation },
+        );
+    })
+}
+
+fn send_if_current(
+    tx: &mpsc::UnboundedSender<PickerEvent>,
+    current: &AtomicU64,
+    generation: u64,
+    event: PickerEvent,
+) {
+    if current.load(Ordering::SeqCst) == generation {
+        let _ = tx.send(event);
+    }
 }
 
 fn remote_items(sessions: Vec<crate::core::session::TmuxSession>) -> Vec<SessionItem> {
@@ -330,7 +620,9 @@ fn spawn_preview(
             .ok()
             .flatten()
             .or_else(|| item.metadata.path.clone());
-        let git = if let Some(path) = path.as_deref() {
+        let git = if item.name.contains(" (remote:") {
+            None
+        } else if let Some(path) = path.as_deref() {
             git_summary(path).await
         } else {
             None
@@ -350,6 +642,7 @@ fn schedule_preview(
     target: &mut Option<String>,
     preview_view: &mut PreviewView,
     cache: &PreviewCache,
+    inflight: &HashSet<String>,
 ) {
     if !state.preview_enabled {
         *preview_view = PreviewView {
@@ -383,6 +676,9 @@ fn schedule_preview(
     if let Some(cached) = cache.get(&item.name) {
         *preview_view = cached.clone();
         *deadline = None;
+    } else if inflight.contains(&item.name) {
+        *preview_view = loading_preview(item);
+        *deadline = None;
     } else {
         *preview_view = loading_preview(item);
         *deadline = Some(Instant::now() + Duration::from_millis(60));
@@ -392,12 +688,16 @@ fn schedule_preview(
 async fn handle_key(
     key: KeyEvent,
     state: &mut PickerState,
-    plugin_manager: &PluginManager,
-    backend: &Arc<dyn SessionBackend>,
-    context: &mut SessionContext,
-    cache: &mut PreviewCache,
-    tx: &mpsc::UnboundedSender<PickerEvent>,
+    runtime: PickerRuntime<'_>,
 ) -> Result<bool> {
+    let PickerRuntime {
+        plugin_manager,
+        backend,
+        context,
+        cache,
+        tx,
+        discovery,
+    } = runtime;
     if state.help_visible {
         if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter) {
             state.help_visible = false;
@@ -407,7 +707,7 @@ async fn handle_key(
 
     match state.mode {
         InputMode::NewSession | InputMode::Rename => {
-            return handle_prompt_key(key, state, plugin_manager, backend, context, cache, tx)
+            return handle_prompt_key(key, state, plugin_manager, backend, cache, tx, discovery)
                 .await;
         }
         InputMode::ConfirmKill => {
@@ -418,7 +718,7 @@ async fn handle_key(
                             state.status = Some(format!("kill failed: {error}"));
                         } else {
                             cache.invalidate(&name);
-                            refresh(plugin_manager, backend, context, tx).await;
+                            start_refresh(state, plugin_manager, backend, tx, discovery);
                         }
                     }
                     state.mode = InputMode::Search;
@@ -481,7 +781,7 @@ async fn handle_key(
                 match plugin_manager.start_session(&item.name, context).await {
                     Ok(()) => {
                         state.status = Some(format!("started {}", item.name));
-                        refresh(plugin_manager, backend, context, tx).await;
+                        start_refresh(state, plugin_manager, backend, tx, discovery);
                     }
                     Err(error) => state.status = Some(format!("start failed: {error}")),
                 }
@@ -501,11 +801,11 @@ async fn handle_key(
 async fn handle_prompt_key(
     key: KeyEvent,
     state: &mut PickerState,
-    plugin_manager: &PluginManager,
+    plugin_manager: &Arc<PluginManager>,
     backend: &Arc<dyn SessionBackend>,
-    context: &mut SessionContext,
     cache: &mut PreviewCache,
     tx: &mpsc::UnboundedSender<PickerEvent>,
+    discovery: &mut DiscoveryHandle,
 ) -> Result<bool> {
     match key.code {
         KeyCode::Esc => {
@@ -521,7 +821,7 @@ async fn handle_prompt_key(
                         if let Err(error) = backend.new_session(&value, None).await {
                             state.status = Some(format!("create failed: {error}"));
                         } else {
-                            refresh(plugin_manager, backend, context, tx).await;
+                            start_refresh(state, plugin_manager, backend, tx, discovery);
                         }
                     }
                     InputMode::Rename => {
@@ -530,7 +830,7 @@ async fn handle_prompt_key(
                                 state.status = Some(format!("rename failed: {error}"));
                             } else {
                                 cache.invalidate(&old);
-                                refresh(plugin_manager, backend, context, tx).await;
+                                start_refresh(state, plugin_manager, backend, tx, discovery);
                             }
                         }
                     }
@@ -551,27 +851,15 @@ async fn handle_prompt_key(
     Ok(false)
 }
 
-async fn refresh(
-    plugin_manager: &PluginManager,
+fn start_refresh(
+    state: &mut PickerState,
+    plugin_manager: &Arc<PluginManager>,
     backend: &Arc<dyn SessionBackend>,
-    context: &mut SessionContext,
     tx: &mpsc::UnboundedSender<PickerEvent>,
+    discovery: &mut DiscoveryHandle,
 ) {
-    if let Ok(next) = backend.get_session_context().await {
-        *context = next.clone();
-        let _ = tx.send(PickerEvent::Context(next.clone()));
-        if let Ok(sessions) = plugin_manager.discover_all_sessions(&next).await {
-            let _ = tx.send(PickerEvent::Replace(sessions));
-        }
-        if let Ok(remotes) = backend.get_remote_sessions().await {
-            let _ = tx.send(PickerEvent::ReplaceRemotes(remote_items(remotes)));
-        } else {
-            let cached = backend.cached_remote_sessions();
-            if !cached.is_empty() {
-                let _ = tx.send(PickerEvent::Remotes(remote_items(cached)));
-            }
-        }
-    }
+    state.loading = true;
+    discovery.restart(plugin_manager.clone(), backend.clone(), tx.clone(), false);
 }
 
 fn add_remote_context(context: &mut SessionContext, sessions: &[SessionItem]) {

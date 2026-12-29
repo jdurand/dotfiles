@@ -2,7 +2,7 @@
 
 High-performance tmux and Rex session manager with a hybrid plugin system combining built-in plugins (for speed) with dynamic plugin loading (for extensibility).
 
-The project lives at `tools/cli/mux`. `mux-session-manager` is the current command. `mux` is the short name, and `tmux-session-manager` remains a compatibility command for existing tmux bindings.
+The project lives at `tools/cli/mux`. `mux-session-manager` is the current command. `mux` is the short name, and `tmux-session-manager` remains a compatibility command for existing tmux bindings. Release install and self-update use the shared `cli-update` library at `tools/lib/update`.
 
 ## Picker
 

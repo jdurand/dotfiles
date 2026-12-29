@@ -2,7 +2,7 @@
 name = "cli-update"
 version = "0.1.0"
 edition = "2021"
-description = "GitHub Releases install and self-update helpers for tools under tools/cli"
+description = "Shared GitHub Releases install and self-update helpers for CLI tools"
 license = "MIT"
 publish = false
 

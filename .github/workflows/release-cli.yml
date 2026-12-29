@@ -1,4 +1,5 @@
 # Per-tool GitHub Releases for crates under tools/cli.
+# Shared libraries such as cli-update live under tools/lib, not tools/cli.
 # Today this workflow publishes mux when a mux-v* tag is pushed. A later tool
 # can copy the same jobs and change TOOL, TAG_PREFIX, and MANIFEST.
 name: Release CLI tools

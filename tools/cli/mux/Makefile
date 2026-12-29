@@ -71,7 +71,7 @@ dev:
 check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
-	cargo clippy --manifest-path ../update/Cargo.toml --all-targets -- -D warnings
+	cargo clippy --manifest-path ../../lib/update/Cargo.toml --all-targets -- -D warnings
 
 # Format code
 format:

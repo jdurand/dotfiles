@@ -16,7 +16,7 @@ mux update --check
 mux update
 ```
 
-`PREFIX` overrides `~/.local/bin`. The installer also provides `mux-session-manager` and the `tmux-session-manager` compatibility command. See `tools/cli/mux/README.md`.
+`PREFIX` overrides `~/.local/bin`. The installer also provides `mux-session-manager` and the `tmux-session-manager` compatibility command. See `tools/cli/mux/README.md`. Shared update helpers live in `tools/lib/update`.
 
 ## Setup
 

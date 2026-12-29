@@ -36,7 +36,7 @@ ratatui = "0.29"
 crossterm = "0.28"
 nucleo-matcher = "0.3"
 unicode-width = "0.2"
-cli-update = { path = "../update" }
+cli-update = { path = "../../lib/update" }
 
 [dependencies.uuid]
 version = "1.0"

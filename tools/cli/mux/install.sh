@@ -19,9 +19,23 @@ fi
 
 mkdir -p "$PREFIX"
 dest="$PREFIX/$BIN_NAME"
-if [ -e "$dest" ] && [ ! -L "$dest" ] && [ -f "$dest" ] && ! cmp -s "$src" "$dest"; then
-  cp -p "$dest" "$dest.prev"
-  echo "    kept the previous $dest as $dest.prev"
+if [ -d "$dest" ]; then
+  echo "error: $dest is a directory. Nothing was installed" >&2
+  exit 1
+fi
+if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+  if [ ! -f "$dest" ]; then
+    echo "error: $dest exists and isn't a regular file. Nothing was installed" >&2
+    exit 1
+  fi
+  if ! cmp -s "$src" "$dest"; then
+    if [ -d "$dest.prev" ]; then
+      echo "error: $dest.prev is a directory. Nothing was installed" >&2
+      exit 1
+    fi
+    cp -p "$dest" "$dest.prev"
+    echo "    kept the previous $dest as $dest.prev"
+  fi
 fi
 tmp=""
 if ! { tmp="$(mktemp "$PREFIX/.$BIN_NAME.XXXXXX")" && cp "$src" "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$dest"; }; then
@@ -32,15 +46,26 @@ fi
 
 for alias in mux tmux-session-manager; do
   link="$PREFIX/$alias"
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    echo "error: $link is a directory. Nothing was installed" >&2
+    exit 1
+  fi
   if [ -L "$link" ] || [ ! -e "$link" ]; then
     rm -f "$link"
     ln -s "$BIN_NAME" "$link"
   elif [ -f "$link" ] && ! cmp -s "$src" "$link"; then
+    if [ -d "$link.prev" ]; then
+      echo "error: $link.prev is a directory. Nothing was installed" >&2
+      exit 1
+    fi
     cp -p "$link" "$link.prev"
     tmp="$(mktemp "$PREFIX/.$alias.XXXXXX")"
     cp "$src" "$tmp"
     chmod 0755 "$tmp"
     mv -f "$tmp" "$link"
+  elif [ -e "$link" ] && [ ! -f "$link" ]; then
+    echo "error: $link exists and isn't a regular file. Nothing was installed" >&2
+    exit 1
   fi
 done
 

@@ -20,7 +20,11 @@ async fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if let Some(parsed) = update::parse_update(&argv) {
         match parsed {
-            Ok(req) => std::process::exit(update::run_update(req)),
+            Ok(update::UpdateCommand::Help) => {
+                println!("{}", update::help_text());
+                std::process::exit(0);
+            }
+            Ok(update::UpdateCommand::Run(req)) => std::process::exit(update::run_update(req)),
             Err(msg) => {
                 eprintln!("{msg}");
                 std::process::exit(2);

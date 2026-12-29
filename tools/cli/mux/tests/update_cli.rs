@@ -97,6 +97,16 @@ fn bin(name: &str) -> Command {
 }
 
 #[test]
+fn update_help_prints_to_stdout_and_succeeds() {
+    let out = bin("mux").args(["update", "--help"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.contains("usage:"), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+#[test]
 fn version_flag_uses_cargo_version() {
     let out = bin("mux-session-manager")
         .arg("--version")

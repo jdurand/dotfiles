@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::core::session::SessionItem;
 use crate::picker::footer::fit_footer;
@@ -377,14 +377,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
         let help = chips.iter().find(|chip| chip.required);
         let help_width = help.map(|chip| chip.text.width()).unwrap_or(0);
         let status_budget = width.saturating_sub(help_width);
-        let mut shown = status.clone();
-        if shown.width() > status_budget {
-            shown = shown
-                .chars()
-                .take(status_budget.saturating_sub(1))
-                .collect::<String>()
-                + "…";
-        }
+        let shown = truncate_to_width(status, status_budget);
         spans.push(Span::styled(
             shown,
             Style::default()
@@ -510,6 +503,35 @@ fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
     );
 }
 
+/// Truncate `text` to `budget` terminal columns. Wide characters count as two
+/// columns. A zero budget returns an empty string with no ellipsis.
+pub(crate) fn truncate_to_width(text: &str, budget: usize) -> String {
+    if text.width() <= budget {
+        return text.to_string();
+    }
+    if budget == 0 {
+        return String::new();
+    }
+    let ellipsis = "…";
+    let ellipsis_width = ellipsis.width();
+    if budget < ellipsis_width {
+        return String::new();
+    }
+    let room = budget - ellipsis_width;
+    let mut shown = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0);
+        if used + width > room {
+            break;
+        }
+        shown.push(ch);
+        used += width;
+    }
+    shown.push_str(ellipsis);
+    shown
+}
+
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2));
     let height = height.min(area.height.saturating_sub(2));
@@ -518,5 +540,21 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
         y: area.y + (area.height.saturating_sub(height)) / 2,
         width,
         height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_to_width;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn truncates_status_by_display_width() {
+        let status = "started 项目项目项目";
+        let shown = truncate_to_width(status, 12);
+        assert!(shown.width() <= 12, "{shown:?} width {}", shown.width());
+        assert!(shown.ends_with('…'));
+        assert_eq!(truncate_to_width(status, 0), "");
+        assert_eq!(truncate_to_width("ok", 8), "ok");
     }
 }

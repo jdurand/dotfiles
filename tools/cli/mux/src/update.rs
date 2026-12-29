@@ -52,7 +52,13 @@ pub fn version_line() -> String {
     format!("{} {} ({git})", invoked_name(), env!("CARGO_PKG_VERSION"))
 }
 
-pub fn parse_update(argv: &[String]) -> Option<Result<UpdateRequest, String>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCommand {
+    Run(UpdateRequest),
+    Help,
+}
+
+pub fn parse_update(argv: &[String]) -> Option<Result<UpdateCommand, String>> {
     let mut i = 1usize;
     while i < argv.len() {
         let arg = argv[i].as_str();
@@ -71,7 +77,7 @@ pub fn parse_update(argv: &[String]) -> Option<Result<UpdateRequest, String>> {
     None
 }
 
-fn parse_update_flags(args: &[String]) -> Result<UpdateRequest, String> {
+fn parse_update_flags(args: &[String]) -> Result<UpdateCommand, String> {
     let mut check = false;
     let mut version = None;
     let mut force = false;
@@ -91,20 +97,20 @@ fn parse_update_flags(args: &[String]) -> Result<UpdateRequest, String> {
                 version = Some(other["--version=".len()..].to_string());
             }
             "-h" | "--help" => {
-                return Err(help_text());
+                return Ok(UpdateCommand::Help);
             }
             other => return Err(format!("unknown update option: {other}")),
         }
         i += 1;
     }
-    Ok(UpdateRequest {
+    Ok(UpdateCommand::Run(UpdateRequest {
         check,
         version,
         force,
-    })
+    }))
 }
 
-fn help_text() -> String {
+pub fn help_text() -> String {
     format!(
         "usage: {} update [--check] [--version VER] [--force]\n\n\
          Download and install a mux release from GitHub. The public jdurand/dotfiles\n\
@@ -361,11 +367,15 @@ mod tests {
 
     #[test]
     fn parses_update_and_upgrade() {
-        let req = parse_update(&["mux".into(), "update".into(), "--check".into()])
-            .unwrap()
-            .unwrap();
+        let UpdateCommand::Run(req) =
+            parse_update(&["mux".into(), "update".into(), "--check".into()])
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected an update request");
+        };
         assert!(req.check);
-        let req = parse_update(&[
+        let UpdateCommand::Run(req) = parse_update(&[
             "tmux-session-manager".into(),
             "upgrade".into(),
             "--version".into(),
@@ -373,9 +383,15 @@ mod tests {
             "--force".into(),
         ])
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected an update request");
+        };
         assert_eq!(req.version.as_deref(), Some("mux-v0.1.0"));
         assert!(req.force);
+        assert_eq!(
+            parse_update(&["mux".into(), "update".into(), "--help".into()]),
+            Some(Ok(UpdateCommand::Help))
+        );
         assert!(parse_update(&["mux".into(), "--help".into()]).is_none());
         assert!(parse_update(&["mux".into()]).is_none());
     }

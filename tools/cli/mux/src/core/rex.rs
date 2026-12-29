@@ -498,16 +498,46 @@ impl RexClient {
     }
 
     fn snapshot_session_id(&self, session: &str) -> Option<String> {
+        self.snapshot_session_match(session).ok().flatten()
+    }
+
+    fn snapshot_session_match(&self, session: &str) -> Result<Option<String>> {
         if session.contains(" (remote:") {
-            return None;
+            return Ok(None);
         }
-        self.snapshot.snapshot.as_ref().and_then(|snapshot| {
-            snapshot
-                .sessions
-                .iter()
-                .find(|item| item.label == session || item.id == session)
-                .map(|item| item.id.clone())
-        })
+        let Some(snapshot) = self.snapshot.snapshot.as_ref() else {
+            return Ok(None);
+        };
+        let matches: Vec<&str> = snapshot
+            .sessions
+            .iter()
+            .filter(|item| item.label == session || item.id == session)
+            .map(|item| item.id.as_str())
+            .collect();
+        match matches.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some((*id).to_string())),
+            _ => Err(anyhow!(
+                "Rex snapshot has multiple sessions named '{session}'"
+            )),
+        }
+    }
+
+    async fn snapshot_remote_now(&self) -> bool {
+        let Some(snapshot) = self.snapshot.snapshot.as_ref() else {
+            return false;
+        };
+        let Ok(whoami) = self.current_whoami().await else {
+            return false;
+        };
+        snapshot_is_remote(snapshot, whoami["host_id"].as_str())
+    }
+
+    async fn snapshot_only_local_row(&self, session: &str) -> Result<bool> {
+        if !self.snapshot_remote_now().await {
+            return Ok(false);
+        }
+        Ok(self.snapshot_session_match(session)?.is_some())
     }
 
     async fn hand_off_local_selection(&self, session: &str) -> Result<bool> {
@@ -518,7 +548,7 @@ impl RexClient {
         if !snapshot_is_remote(snapshot, whoami["host_id"].as_str()) {
             return Ok(false);
         }
-        let Some(id) = self.snapshot_session_id(session) else {
+        let Some(id) = self.snapshot_session_match(session)? else {
             return Ok(false);
         };
         let path = std::env::var(crate::core::rex_snapshot::PICK_RESULT_ENV)
@@ -756,7 +786,9 @@ impl RexClient {
             .as_ref()
             .and_then(|target| Self::origin_server_id(target, None));
         let current_id = current.as_ref().and_then(Self::current_server_id);
-        let remote_context = current.as_ref().is_some_and(Self::is_remote_context);
+        let remote_context = current
+            .as_ref()
+            .is_some_and(|whoami| Self::is_remote_context(whoami) || self.snapshot_remote(whoami));
 
         let mut remotes = self.remotes.clone();
         if remote_context {
@@ -839,8 +871,14 @@ impl RexClient {
                 // and the label may be a tailnet name rather than a server address.
                 self.local_session_list().await?
             }
-        } else if let Some(id) = self.snapshot_session_id(session) {
-            return Ok(id);
+        } else if self.snapshot_remote_now().await {
+            if let Some(id) = self.snapshot_session_match(session)? {
+                return Ok(id);
+            }
+            match self.session_list_for_unlabelled().await {
+                Ok(listed) => listed,
+                Err(error) => return Err(error),
+            }
         } else {
             match self.session_list_for_unlabelled().await {
                 Ok(listed) => listed,
@@ -896,6 +934,9 @@ impl RexClient {
     }
 
     async fn inspect(&self, session: &str) -> Result<Value> {
+        if self.snapshot_only_local_row(session).await? {
+            return Err(anyhow!("Mac session '{session}' is not on this Rex server"));
+        }
         let id = self.resolve_id(session).await?;
         let server = self.server_for_session(session).await;
         let cache_key = match server.as_deref() {
@@ -1226,7 +1267,11 @@ impl RexClient {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        Ok(serde_json::from_slice(&output.stdout)?)
+        let mut created: Value = serde_json::from_slice(&output.stdout)?;
+        if let Some(ServerTarget::Named(server)) = self.unlabelled_origin().await {
+            created["_mux_server"] = Value::String(server);
+        }
+        Ok(created)
     }
 }
 
@@ -1383,6 +1428,9 @@ impl SessionBackend for RexClient {
         // terminal, is proxied over SSH for remote rows, and can stall the
         // whole Rex app when the target block never answers. Worktree discovery
         // calls this for every session at startup, including with preview off.
+        if self.snapshot_only_local_row(session).await? {
+            return Ok(None);
+        }
         let inspect = self.inspect(session).await?;
         Ok(path_from_inspect(&inspect))
     }
@@ -1398,6 +1446,13 @@ impl SessionBackend for RexClient {
         if session.contains(" (remote:") {
             let whoami = self.current_whoami().await.unwrap_or(Value::Null);
             if let Some(server) = self.server_for_session(session).await {
+                let current = Self::current_server_id(&whoami);
+                if current
+                    .as_deref()
+                    .is_some_and(|current| servers_match(current, &server))
+                {
+                    return self.select_client(&id, Some(session)).await;
+                }
                 return self
                     .select_on_server(&server, &id, Some(session), &whoami, false)
                     .await;
@@ -1445,6 +1500,11 @@ impl SessionBackend for RexClient {
         result
     }
     async fn kill_session(&self, session: &str) -> Result<()> {
+        if self.snapshot_only_local_row(session).await? {
+            return Err(anyhow!(
+                "Mac session '{session}' cannot be killed from this Rex server"
+            ));
+        }
         let id = self.resolve_id(session).await?;
         let result = if let Some(server) = self.server_for_session(session).await {
             self.output_for_server(&server, self.timeout_for_server(&server), &["kill", &id])
@@ -1457,6 +1517,11 @@ impl SessionBackend for RexClient {
         result
     }
     async fn rename_session(&self, session: &str, label: &str) -> Result<()> {
+        if self.snapshot_only_local_row(session).await? {
+            return Err(anyhow!(
+                "Mac session '{session}' cannot be renamed from this Rex server"
+            ));
+        }
         let id = self.resolve_id(session).await?;
         // Rex documents `rex session rename [SESSION] LABEL`.
         let new_label = crate::core::session::remote_display_label(label);
@@ -1477,6 +1542,9 @@ impl SessionBackend for RexClient {
         result
     }
     async fn capture_session(&self, session: &str) -> Result<String> {
+        if self.snapshot_only_local_row(session).await? {
+            return Ok(String::new());
+        }
         let id = self.resolve_id(session).await?;
         if let Some(server) = self.server_for_session(session).await {
             self.output_for_server(
@@ -1537,7 +1605,7 @@ impl SessionBackend for RexClient {
                 .and_then(|blocks| blocks.get(pane_index))
                 .and_then(Value::as_str)
             {
-                self.output(&[
+                let focus_args = [
                     "api",
                     "call",
                     "-s",
@@ -1547,8 +1615,13 @@ impl SessionBackend for RexClient {
                         r#"{{"session_id":"{}","block_id":"{}"}}"#,
                         session_id, block
                     ),
-                ])
-                .await?;
+                ];
+                if let Some(server) = created["_mux_server"].as_str() {
+                    self.output_for_server(server, ORIGIN_TIMEOUT_MS, &focus_args)
+                        .await?;
+                } else {
+                    self.output(&focus_args).await?;
+                }
             }
         }
         Ok(())

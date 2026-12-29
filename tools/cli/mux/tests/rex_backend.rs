@@ -342,6 +342,15 @@ async fn remote_reopen_lists_local_sessions_and_preselects_the_previous_one() {
             .any(|name| name.starts_with("remote-build (remote:")),
         "remote rows missing: {listed:?}"
     );
+    let refreshed = remote.get_remote_sessions().await.unwrap();
+    assert!(
+        names(&refreshed)
+            .iter()
+            .any(|name| name.starts_with("remote-console (remote:")),
+        "snapshot remote refresh dropped current-host rows: {:?}",
+        names(&refreshed)
+    );
+    assert_eq!(remote.get_session_path("dotfiles").await.unwrap(), None);
 
     let plugin = RecentPlugin::new(std::sync::Arc::new(remote_client(&fake)));
     let rows = plugin.discover(&context).await.unwrap();

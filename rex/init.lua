@@ -54,24 +54,25 @@ local function local_snapshot(current_session_id)
   if not (whoami and whoami.ok and listed and listed.ok) then
     return nil
   end
-  local host_id = whoami.stdout:match('"host_id"%s*:%s*"([^"]+)"')
-  if not host_id then return nil end
-
-  local sessions = listed.stdout:match('"sessions"%s*:%s*(%b[])')
-  if not sessions then return nil end
-  if current_session_id and listed.stdout:find(current_session_id, 1, true) then
-    local label = listed.stdout:match('"session_id"%s*:%s*"' .. current_session_id .. '".-"label"%s*:%s*"([^"]*)"')
-      or listed.stdout:match('"label"%s*:%s*"([^"]*)".-"session_id"%s*:%s*"' .. current_session_id .. '"')
-    if label then last_local_session = label end
+  local identity = rex.json.decode(whoami.stdout)
+  local listing = rex.json.decode(listed.stdout)
+  if type(identity) ~= "table" or type(listing) ~= "table" or type(identity.host_id) ~= "string" then
+    return nil
+  end
+  if type(listing.sessions) ~= "table" then return nil end
+  if current_session_id then
+    for _, session in ipairs(listing.sessions) do
+      if session.session_id == current_session_id and type(session.label) == "string" then
+        last_local_session = session.label
+      end
+    end
   end
 
-  local previous = last_local_session and string.format(',"previous_session":"%s"', json_escape(last_local_session)) or ""
-  return string.format(
-    '{"host_id":"%s"%s,"sessions":%s}',
-    json_escape(host_id),
-    previous,
-    sessions
-  )
+  return rex.json.encode({
+    host_id = identity.host_id,
+    previous_session = last_local_session,
+    sessions = listing.sessions,
+  })
 end
 
 local function session_manager_command(ctx)
@@ -81,7 +82,10 @@ local function session_manager_command(ctx)
   end
   -- The picker runs on the session host, so the result file is written there.
   -- rex.exec.session later reads it from that same host.
-  pick_result = string.format("/tmp/mux-rex-pick-%s.json", tostring(os.time()))
+  local made = rex.exec.session({ "mktemp", "/tmp/mux-rex-pick.XXXXXX" }, { timeout = 2 })
+  if not (made and made.ok and made.output) then return { "mux-session-manager", "--no-popup" } end
+  pick_result = made.output:match("(%S+)")
+  if not pick_result then return { "mux-session-manager", "--no-popup" } end
   return {
     "/usr/bin/env",
     "MUX_REX_SNAPSHOT=" .. snapshot,
@@ -97,20 +101,30 @@ local function mac_app_client()
   local listed = local_rex({ "rex", "client", "ls", "--all", "--json" })
   if not (listed and listed.ok and listed.stdout) then return nil end
   -- Prefer the local app client. REX_CLIENT is unset in real Rex sessions.
-  return listed.stdout:match('"client_id"%s*:%s*"([^"]+)".-"kind"%s*:%s*"app"')
-    or listed.stdout:match('"kind"%s*:%s*"app".-"client_id"%s*:%s*"([^"]+)"')
+  local decoded = rex.json.decode(listed.stdout)
+  if type(decoded) ~= "table" or type(decoded.clients) ~= "table" then return nil end
+  for _, client in ipairs(decoded.clients) do
+    if type(client) == "table" and type(client.info) == "table" and client.info.kind == "app" then
+      return client.client_id
+    end
+  end
+  return nil
 end
 
 local function apply_local_pick()
   if not pick_result then return end
   -- API calls from this action go to the focused session's server. When that
   -- session is remote, the Mac switch has to be a local rex.exec instead.
-  local read = rex.exec.session({ "cat", pick_result }, { timeout = 2 })
+  local path = pick_result
+  local read = rex.exec.session({ "cat", path }, { timeout = 2 })
+  rex.exec.session({ "rm", "-f", path }, { timeout = 2 })
   pick_result = nil
   if not (read and read.ok and read.output) then return end
-  local session_id = read.output:match('"session_id"%s*:%s*"([^"]+)"')
-  local action = read.output:match('"action"%s*:%s*"([^"]+)"')
-  if action ~= "local" or not session_id then return end
+  local decoded = rex.json.decode(read.output)
+  if type(decoded) ~= "table" then return end
+  local session_id = decoded.session_id
+  local action = decoded.action
+  if action ~= "local" or type(session_id) ~= "string" then return end
   local payload = string.format('{"session_id":"%s"}', json_escape(session_id))
   local client = mac_app_client()
   if client then
@@ -123,13 +137,10 @@ end
 local function wait_for_session_manager(ctx)
   -- The picker runs on the session host. After it exits, read the result on
   -- that host and, for a local choice, switch from this Mac action.
-  for _ = 1, 600 do
-    if not floating_tool_in_active_window(ctx, "rex-float-session-manager") then
-      apply_local_pick()
-      return
-    end
+  while floating_tool_in_active_window(ctx, "rex-float-session-manager") do
     rex.exec({ "sleep", "0.2" }, { timeout = 1 })
   end
+  apply_local_pick()
 end
 
 local floating_tools = {

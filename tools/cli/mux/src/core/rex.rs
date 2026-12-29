@@ -39,6 +39,9 @@ enum ServerTarget {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct RemoteSessionCache {
     sessions: Vec<TmuxSession>,
+    /// Display host name to the server address that listed it.
+    #[serde(default)]
+    servers: HashMap<String, String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -389,14 +392,14 @@ impl RexClient {
         Some(Self::cache_dir()?.join("rex-remotes.json"))
     }
 
+    fn read_remote_cache() -> Option<RemoteSessionCache> {
+        let path = Self::remote_cache_path()?;
+        let contents = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&contents).ok()
+    }
+
     fn cached_sessions(&self) -> Vec<TmuxSession> {
-        let Some(path) = Self::remote_cache_path() else {
-            return Vec::new();
-        };
-        let Ok(contents) = std::fs::read_to_string(path) else {
-            return Vec::new();
-        };
-        let Ok(cache) = serde_json::from_str::<RemoteSessionCache>(&contents) else {
+        let Some(cache) = Self::read_remote_cache() else {
             return Vec::new();
         };
         cache
@@ -409,7 +412,19 @@ impl RexClient {
             .collect()
     }
 
-    async fn write_cached_sessions(sessions: &[TmuxSession]) {
+    fn cached_server_for_host(&self, host: &str) -> Option<String> {
+        Self::read_remote_cache()?.servers.get(host).cloned()
+    }
+
+    fn timeout_for_server(&self, server: &str) -> u64 {
+        self.remotes
+            .iter()
+            .find(|remote| servers_match(&remote.server, server))
+            .map(|remote| remote.timeout_ms)
+            .unwrap_or(ORIGIN_TIMEOUT_MS)
+    }
+
+    async fn write_cached_sessions(sessions: &[TmuxSession], servers: HashMap<String, String>) {
         let Some(path) = Self::remote_cache_path() else {
             return;
         };
@@ -421,6 +436,7 @@ impl RexClient {
         }
         let Ok(contents) = serde_json::to_string(&RemoteSessionCache {
             sessions: sessions.to_vec(),
+            servers,
         }) else {
             return;
         };
@@ -793,7 +809,13 @@ impl RexClient {
         let any_success = refreshed.iter().any(|(_, result)| result.is_some());
         let sessions = merge_remote_listings(cached, refreshed);
         if any_success {
-            Self::write_cached_sessions(&sessions).await;
+            let mut servers = Self::read_remote_cache()
+                .map(|cache| cache.servers)
+                .unwrap_or_default();
+            for remote in &remotes {
+                servers.insert(remote.name.clone(), remote.server.clone());
+            }
+            Self::write_cached_sessions(&sessions, servers).await;
         }
         sessions
     }
@@ -808,13 +830,9 @@ impl RexClient {
             self.json_for_server(&remote.server, remote.timeout_ms, &["ls", "--json"])
                 .await?
         } else if let Some(host) = remote_host(session) {
-            if let Some(server) = self
-                .remotes
-                .iter()
-                .find(|remote| remote.name == host)
-                .map(|remote| remote.server.clone())
-            {
-                self.json_for_server(&server, ORIGIN_TIMEOUT_MS, &["ls", "--json"])
+            if let Some(server) = self.server_for_remote_host(host).await {
+                let timeout_ms = self.timeout_for_server(&server);
+                self.json_for_server(&server, timeout_ms, &["ls", "--json"])
                     .await?
             } else {
                 // The picker is already on this host. `REX_SERVER` is often unset,
@@ -851,15 +869,30 @@ impl RexClient {
     }
 
     async fn session_list_for_unlabelled(&self) -> Result<Value> {
-        let whoami = self.current_whoami().await.ok();
-        if let Some(whoami) = whoami.as_ref() {
-            if let Some(origin) = self.resolve_origin_target(whoami).await {
-                return self
-                    .json_on(&origin, Some(ORIGIN_TIMEOUT_MS), &["ls", "--json"])
-                    .await;
-            }
+        if let Some(origin) = self.unlabelled_origin().await {
+            return self
+                .json_on(&origin, Some(ORIGIN_TIMEOUT_MS), &["ls", "--json"])
+                .await;
         }
         self.local_session_list().await
+    }
+
+    async fn unlabelled_origin(&self) -> Option<ServerTarget> {
+        let whoami = self.current_whoami().await.ok()?;
+        self.resolve_origin_target(&whoami).await
+    }
+
+    async fn server_for_remote_host(&self, host: &str) -> Option<String> {
+        if let Some(remote) = self.remotes.iter().find(|remote| remote.name == host) {
+            return Some(remote.server.clone());
+        }
+        if let Some(server) = self.cached_server_for_host(host) {
+            return Some(server);
+        }
+        let whoami = self.current_whoami().await.ok()?;
+        let current = Self::current_server_id(&whoami)?;
+        let current_name = self.remote_name_for_server(&current, Some(&whoami));
+        (current_name == host || servers_match(&current, host)).then_some(current)
     }
 
     async fn inspect(&self, session: &str) -> Result<Value> {
@@ -878,9 +911,10 @@ impl RexClient {
             }
         }
         let inspect = if let Some(server) = server.as_deref() {
+            let timeout_ms = self.timeout_for_server(server);
             self.json_for_server(
                 server,
-                ORIGIN_TIMEOUT_MS,
+                timeout_ms,
                 &["session", "inspect", &id, "--json"],
             )
             .await?
@@ -900,10 +934,7 @@ impl RexClient {
         }
         if let Some((_, host)) = session.rsplit_once(" (remote:") {
             let host = host.trim_end_matches(')');
-            if let Some(remote) = self.remotes.iter().find(|remote| remote.name == host) {
-                return Some(remote.server.clone());
-            }
-            return Self::env_server();
+            return self.server_for_remote_host(host).await;
         }
         let whoami = self.current_whoami().await.ok()?;
         let origin = self.resolve_origin_target(&whoami).await?;
@@ -977,11 +1008,6 @@ impl RexClient {
     }
 
     fn preserved_origin(&self, whoami: &Value) -> Option<String> {
-        if let Some(origin) = SessionSwitch::load().and_then(|last| last.origin_server) {
-            if !origin.is_empty() {
-                return Some(origin);
-            }
-        }
         if let Ok(origin) = std::env::var("MUX_REX_ORIGIN_SERVER") {
             let origin = origin.trim().to_string();
             if !origin.is_empty() {
@@ -990,6 +1016,11 @@ impl RexClient {
         }
         if let Some(origin) = &self.origin_server {
             return Some(origin.clone());
+        }
+        if let Some(origin) = SessionSwitch::load().and_then(|last| last.origin_server) {
+            if !origin.is_empty() {
+                return Some(origin);
+            }
         }
         if !Self::is_remote_context(whoami) {
             return Self::current_server_id(whoami);
@@ -1056,12 +1087,9 @@ impl RexClient {
         from_whoami: &Value,
         require_unix: bool,
     ) -> Result<()> {
+        let timeout_ms = self.timeout_for_server(server);
         let clients = self
-            .json_for_server(
-                server,
-                ORIGIN_TIMEOUT_MS,
-                &["client", "ls", "--all", "--json"],
-            )
+            .json_for_server(server, timeout_ms, &["client", "ls", "--all", "--json"])
             .await?;
         let requested = std::env::var("REX_CLIENT").ok();
         let apps: Vec<&Value> = clients["clients"]
@@ -1095,7 +1123,7 @@ impl RexClient {
         let client_id = app["client_id"]
             .as_str()
             .ok_or_else(|| anyhow!("Rex app client has no ID"))?;
-        let budget = remote_budget(ORIGIN_TIMEOUT_MS);
+        let budget = remote_budget(self.timeout_for_server(server));
         let mut cmd = Command::new(&self.binary);
         cmd.arg("--server")
             .arg(server)
@@ -1161,7 +1189,11 @@ impl RexClient {
 
     async fn create_from_request(&self, project: &TmuxinatorProject) -> Result<Value> {
         let request = project.rex_request().to_string();
-        let mut child = Command::new(&self.binary)
+        let mut child = Command::new(&self.binary);
+        if let Some(ServerTarget::Named(server)) = self.unlabelled_origin().await {
+            child.arg("--server").arg(server);
+        }
+        let mut child = child
             .args(["api", "call", "session.create", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1402,14 +1434,20 @@ impl SessionBackend for RexClient {
             args.extend(["--cwd", path]);
         }
         args.push("--json");
-        let result = self.output(&args).await.map(|_| ());
+        let result = if let Some(ServerTarget::Named(server)) = self.unlabelled_origin().await {
+            self.output_for_server(&server, ORIGIN_TIMEOUT_MS, &args)
+                .await
+                .map(|_| ())
+        } else {
+            self.output(&args).await.map(|_| ())
+        };
         self.invalidate_list_cache().await;
         result
     }
     async fn kill_session(&self, session: &str) -> Result<()> {
         let id = self.resolve_id(session).await?;
         let result = if let Some(server) = self.server_for_session(session).await {
-            self.output_for_server(&server, ORIGIN_TIMEOUT_MS, &["kill", &id])
+            self.output_for_server(&server, self.timeout_for_server(&server), &["kill", &id])
                 .await
                 .map(|_| ())
         } else {
@@ -1422,15 +1460,10 @@ impl SessionBackend for RexClient {
         let id = self.resolve_id(session).await?;
         // Rex documents `rex session rename [SESSION] LABEL`.
         let new_label = crate::core::session::remote_display_label(label);
-        let timeout_ms = self
-            .remote_target(session)
-            .0
-            .map(|remote| remote.timeout_ms)
-            .unwrap_or(ORIGIN_TIMEOUT_MS);
         let result = if let Some(server) = self.server_for_session(session).await {
             self.output_for_server(
                 &server,
-                timeout_ms,
+                self.timeout_for_server(&server),
                 &["session", "rename", &id, new_label],
             )
             .await
@@ -1448,7 +1481,7 @@ impl SessionBackend for RexClient {
         if let Some(server) = self.server_for_session(session).await {
             self.output_for_server(
                 &server,
-                ORIGIN_TIMEOUT_MS,
+                self.timeout_for_server(&server),
                 &["capture", "-s", &id, "--format=vt", "--trim"],
             )
             .await

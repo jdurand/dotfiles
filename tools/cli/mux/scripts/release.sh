@@ -175,7 +175,8 @@ if moved:
 block += "\n"
 
 if re.search(r"(?m)^## \[Unreleased\]", text):
-    text = re.sub(r"(?m)^## \[Unreleased\]\n*", "## [Unreleased]\n\n" + block, text, count=1)
+    replacement = "## [Unreleased]\n\n" + block
+    text = re.sub(r"(?m)^## \[Unreleased\]\n*", lambda _match: replacement, text, count=1)
 else:
     match = re.search(r"(?m)^## ", text)
     if match:
@@ -207,7 +208,7 @@ restore_if_dry() {
 sync_release_please() {
   local ver="$1"
   python3 - "$RP_MANIFEST" "$RP_CONFIG" "$ver" <<'PY'
-import json, pathlib, sys
+import json, pathlib, re, sys
 manifest_path, config_path, ver = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
 manifest["tools/cli/mux"] = ver
@@ -215,9 +216,13 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 if config_path.exists():
     config = json.loads(config_path.read_text())
     pkg = config.get("packages", {}).get("tools/cli/mux", {})
-    if pkg.get("release-as") == ver:
-        pkg.pop("release-as", None)
-        config_path.write_text(json.dumps(config, indent=2) + "\n")
+    pin = pkg.get("release-as")
+    if isinstance(pin, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pin):
+        pin_parts = tuple(int(part) for part in pin.split("."))
+        ver_parts = tuple(int(part) for part in ver.split("."))
+        if pin_parts <= ver_parts:
+            pkg.pop("release-as", None)
+            config_path.write_text(json.dumps(config, indent=2) + "\n")
 PY
 }
 

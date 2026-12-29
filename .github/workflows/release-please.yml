@@ -27,6 +27,13 @@ jobs:
       release_created: ${{ steps.release.outputs['tools/cli/mux--release_created'] }}
       tag_name: ${{ steps.release.outputs['tools/cli/mux--tag_name'] }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Refuse an automatic major bump before tagging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/cli/mux/scripts/guard-major-release.sh
       - uses: googleapis/release-please-action@v4
         id: release
         with:
@@ -34,10 +41,10 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
-      - uses: actions/checkout@v4
-      - name: Refuse an automatic major bump
+      - name: Refuse a tagged or newly opened major bump
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs['tools/cli/mux--tag_name'] }}
         run: tools/cli/mux/scripts/guard-major-release.sh
 
   build:

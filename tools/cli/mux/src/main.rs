@@ -103,7 +103,9 @@ async fn main() -> Result<()> {
     let force_no_popup = matches.get_flag("no-popup");
     if backend.kind() == core::backend::BackendKind::Tmux && backend.is_inside() && !force_no_popup
     {
-        return show_tmux_popup(&matches);
+        let result = show_tmux_popup(&matches);
+        update::print_cached_notice();
+        return result;
     }
 
     let mut plugin_manager = PluginManager::with_backend(backend.clone());

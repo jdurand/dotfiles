@@ -42,6 +42,10 @@ struct FakeGithub {
     base: String,
 }
 
+fn runnable_binary() -> &'static [u8] {
+    b"#!/bin/sh\necho mux-session-manager 0.2.0\n"
+}
+
 fn fixture(version: &str, binary: &[u8], tamper: bool) -> FakeGithub {
     start_with_payload(version, binary, tamper)
 }
@@ -120,7 +124,7 @@ fn serve(listener: TcpListener, files: HashMap<String, Vec<u8>>, releases_json: 
 
 #[test]
 fn lists_only_this_tools_releases() {
-    let server = fixture("0.2.0", b"new-bin", false);
+    let server = fixture("0.2.0", runnable_binary(), false);
     let client = ReleaseClient::new(TOOL, &server.base).unwrap();
     let releases = client.list().unwrap();
     assert_eq!(releases.len(), 1);
@@ -131,7 +135,7 @@ fn lists_only_this_tools_releases() {
 
 #[test]
 fn check_and_choose_against_fake_server() {
-    let server = fixture("0.2.0", b"new-bin", false);
+    let server = fixture("0.2.0", runnable_binary(), false);
     let client = ReleaseClient::new(TOOL, &server.base).unwrap();
     let releases = client.list().unwrap();
     let current = Version::parse("0.1.0").unwrap();
@@ -145,14 +149,14 @@ fn check_and_choose_against_fake_server() {
 
 #[test]
 fn install_verifies_checksum_then_swaps() {
-    let server = fixture("0.2.0", b"fresh-binary", false);
+    let server = fixture("0.2.0", runnable_binary(), false);
     let client = ReleaseClient::new(TOOL, &server.base).unwrap();
     let releases = client.list().unwrap();
     let dir = tempdir().unwrap();
     let dest = dir.path().join("mux-session-manager");
     std::fs::write(&dest, b"old-binary").unwrap();
     install_release(&client, &releases[0], &dest, &["mux"], &mut |_| {}).unwrap();
-    assert_eq!(std::fs::read(&dest).unwrap(), b"fresh-binary");
+    assert_eq!(std::fs::read(&dest).unwrap(), runnable_binary());
     assert_eq!(
         std::fs::read(dir.path().join("mux-session-manager.prev")).unwrap(),
         b"old-binary"
@@ -161,7 +165,7 @@ fn install_verifies_checksum_then_swaps() {
 
 #[test]
 fn checksum_mismatch_leaves_destination_untouched() {
-    let server = fixture("0.2.0", b"fresh-binary", true);
+    let server = fixture("0.2.0", runnable_binary(), true);
     let client = ReleaseClient::new(TOOL, &server.base).unwrap();
     let releases = client.list().unwrap();
     let dir = tempdir().unwrap();
@@ -169,6 +173,19 @@ fn checksum_mismatch_leaves_destination_untouched() {
     std::fs::write(&dest, b"old-binary").unwrap();
     let err = install_release(&client, &releases[0], &dest, &[], &mut |_| {}).unwrap_err();
     assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old-binary");
+}
+
+#[test]
+fn refuses_a_binary_that_does_not_run() {
+    let server = fixture("0.2.0", b"not-an-executable", false);
+    let client = ReleaseClient::new(TOOL, &server.base).unwrap();
+    let releases = client.list().unwrap();
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join("mux-session-manager");
+    std::fs::write(&dest, b"old-binary").unwrap();
+    let err = install_release(&client, &releases[0], &dest, &[], &mut |_| {}).unwrap_err();
+    assert!(err.to_string().contains("doesn't run"), "{err}");
     assert_eq!(std::fs::read(&dest).unwrap(), b"old-binary");
 }
 

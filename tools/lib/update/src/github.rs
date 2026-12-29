@@ -432,8 +432,52 @@ pub fn install_release(
         .map_err(|_| Error::Invalid(format!("{SUMS_NAME} is not text. Nothing was installed")))?;
     progress("Verifying SHA-256…");
     let bin = open_verified(&bytes, &sums, &archive, tool.binary)?;
+    validate_binary(&bin)?;
     progress("Installing…");
     atomic_install(dest, &bin)?;
     refresh_aliases(dest, aliases, &bin)?;
     Ok(())
+}
+
+/// Run the staged binary before it replaces a working install. A release built
+/// against a newer glibc can unpack cleanly and still fail to start.
+fn validate_binary(bytes: &[u8]) -> Result<()> {
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!(
+        "mux-update-check-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let write = (|| -> Result<()> {
+        std::fs::write(&path, bytes).map_err(|e| Error::Io(e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| Error::Io(e.to_string()))?;
+        }
+        let status = std::process::Command::new(&path)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| {
+                Error::Invalid(format!(
+                    "the release binary doesn't run on this machine ({e}). Nothing was installed"
+                ))
+            })?;
+        if !status.success() {
+            return Err(Error::Invalid(
+                "the release binary doesn't run on this machine. Linux releases are glibc. Nothing was installed"
+                    .into(),
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&path);
+    write
 }

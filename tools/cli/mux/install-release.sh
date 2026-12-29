@@ -295,6 +295,41 @@ fetch() {
     || die "can't download $url. Nothing was installed"
 }
 
+# Collect up to 10 pages of repository releases into one JSON array.
+fetch_release_pages() {
+  dir=$1
+  page=1
+  printf '[' > "$dir/releases.json"
+  first=1
+  while [ "$page" -le 10 ]; do
+    fetch "$API/repos/$REPO/releases?per_page=100&page=$page" "$dir/page.json"
+    count=$(python3 - "$dir/page.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print(len(data) if isinstance(data, list) else 0)
+PY
+)
+    body=$(python3 - "$dir/page.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(data, list):
+    data = []
+print(json.dumps(data)[1:-1])
+PY
+)
+    if [ "$first" -eq 0 ] && [ -n "$body" ]; then
+      printf ',' >> "$dir/releases.json"
+    fi
+    printf '%s' "$body" >> "$dir/releases.json"
+    first=0
+    if [ "$count" -lt 100 ]; then
+      break
+    fi
+    page=$((page + 1))
+  done
+  printf ']\n' >> "$dir/releases.json"
+}
+
 main() {
   parse_args "$@"
   if [ -z "${PREFIX:-}" ]; then
@@ -318,7 +353,7 @@ main() {
   if [ -n "$INSTALL_VERSION" ]; then
     fetch "$API/repos/$REPO/releases/tags/${PREFIX_TAG}${INSTALL_VERSION}" "$workdir/releases.json"
   else
-    fetch "$API/repos/$REPO/releases?per_page=100" "$workdir/releases.json"
+    fetch_release_pages "$workdir"
   fi
   version=$(select_version "$workdir/releases.json" "$INSTALL_VERSION") || exit 1
   archive="${PREFIX_TAG}${version}-${TARGET}.tar.gz"

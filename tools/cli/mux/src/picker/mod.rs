@@ -6,7 +6,7 @@ pub mod render;
 pub mod state;
 pub mod theme;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ struct PickerRuntime<'a> {
     context: &'a mut SessionContext,
     cache: &'a mut PreviewCache,
     preview_inflight: &'a mut HashSet<String>,
-    preview_generation: &'a mut u64,
+    preview_generations: &'a mut HashMap<String, u64>,
     tx: &'a mpsc::UnboundedSender<PickerEvent>,
     discovery: &'a mut DiscoveryHandle,
 }
@@ -155,7 +155,7 @@ pub async fn run(
     };
     let mut cache = PreviewCache::new();
     let mut preview_inflight = HashSet::new();
-    let mut preview_generation = 0u64;
+    let mut preview_generations = HashMap::new();
     let started = Instant::now();
     let draw_ctx = DrawCtx {
         theme: &theme,
@@ -203,7 +203,7 @@ pub async fn run(
                                 context: &mut context,
                                 cache: &mut cache,
                                 preview_inflight: &mut preview_inflight,
-                                preview_generation: &mut preview_generation,
+                                preview_generations: &mut preview_generations,
                                 tx: &tx,
                                 discovery: &mut discovery,
                             },
@@ -320,7 +320,7 @@ pub async fn run(
                         generation,
                         view,
                     } => {
-                        if generation == preview_generation {
+                        if generation == preview_generation_for(&preview_generations, &name) {
                             preview_inflight.remove(&name);
                             cache.insert(name.clone(), view.clone());
                             if state.selected_item().map(|item| item.name.as_str())
@@ -354,13 +354,14 @@ pub async fn run(
                         } else if let Some(item) =
                             state.items.iter().find(|item| item.name == name).cloned()
                         {
+                            let generation = preview_generation_for(&preview_generations, &name);
                             preview_inflight.insert(name);
                             spawn_preview(
                                 plugin_manager.clone(),
                                 backend.clone(),
                                 context.clone(),
                                 item.clone(),
-                                preview_generation,
+                                generation,
                                 tx.clone(),
                             );
                             preview_view = loading_preview(&item);
@@ -717,7 +718,7 @@ async fn handle_key(
         context,
         cache,
         preview_inflight,
-        preview_generation,
+        preview_generations,
         tx,
         discovery,
     } = &mut runtime;
@@ -732,7 +733,7 @@ async fn handle_key(
                     if let Err(error) = plugin_manager.kill_session(&name, context).await {
                         state.status = Some(format!("kill failed: {error}"));
                     } else {
-                        invalidate_preview(&name, cache, preview_inflight, preview_generation);
+                        invalidate_preview(&name, cache, preview_inflight, preview_generations);
                         start_refresh(state, plugin_manager, backend, tx, discovery);
                     }
                 }
@@ -794,7 +795,12 @@ async fn handle_key(
                 match plugin_manager.start_session(&item.name, context).await {
                     Ok(()) => {
                         state.status = Some(format!("started {}", item.name));
-                        invalidate_preview(&item.name, cache, preview_inflight, preview_generation);
+                        invalidate_preview(
+                            &item.name,
+                            cache,
+                            preview_inflight,
+                            preview_generations,
+                        );
                         start_refresh(state, plugin_manager, backend, tx, discovery);
                     }
                     Err(error) => state.status = Some(format!("start failed: {error}")),
@@ -822,7 +828,7 @@ async fn handle_prompt_key(
         backend,
         cache,
         preview_inflight,
-        preview_generation,
+        preview_generations,
         tx,
         discovery,
         ..
@@ -853,7 +859,7 @@ async fn handle_prompt_key(
                                     &old,
                                     cache,
                                     preview_inflight,
-                                    preview_generation,
+                                    preview_generations,
                                 );
                                 start_refresh(state, plugin_manager, backend, tx, discovery);
                             }
@@ -876,15 +882,20 @@ async fn handle_prompt_key(
     Ok(false)
 }
 
+fn preview_generation_for(preview_generations: &HashMap<String, u64>, name: &str) -> u64 {
+    preview_generations.get(name).copied().unwrap_or(0)
+}
+
 fn invalidate_preview(
     name: &str,
     cache: &mut PreviewCache,
     preview_inflight: &mut HashSet<String>,
-    preview_generation: &mut u64,
+    preview_generations: &mut HashMap<String, u64>,
 ) {
     cache.invalidate(name);
     preview_inflight.remove(name);
-    *preview_generation = preview_generation.wrapping_add(1);
+    let generation = preview_generations.entry(name.to_string()).or_insert(0);
+    *generation = generation.wrapping_add(1);
 }
 
 fn start_refresh(

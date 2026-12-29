@@ -10,6 +10,10 @@ pub struct Config {
     pub default_backend: Option<String>,
     #[serde(default)]
     pub rex_remotes: Vec<RexRemote>,
+    /// Rex server that owns the user's local sessions. Used when the picker
+    /// opens from a remote session and `REX_SERVER` points at that remote.
+    #[serde(default)]
+    pub rex_origin_server: Option<String>,
     pub ui_settings: UiSettings,
 }
 
@@ -49,6 +53,7 @@ impl Default for Config {
             tmux_socket: None,
             default_backend: None,
             rex_remotes: Vec::new(),
+            rex_origin_server: None,
             ui_settings: UiSettings::default(),
         }
     }

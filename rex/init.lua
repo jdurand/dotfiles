@@ -33,6 +33,46 @@ rex.action{
 
 rex.bind("ctrl+alt+p", "toggle_previous_session")
 
+local function reachable_origin_server()
+  -- rex.exec runs on the machine that owns this config. From a remote
+  -- session that is still this host only when the same init.lua is loaded
+  -- there; mux also discovers origin on its own if this value is missing.
+  local home = rex.exec({ "rex", "home", "--json" }, { timeout = 1 })
+  if home and home.ok and home.stdout and home.stdout ~= "" then
+    local endpoint = home.stdout:match('"endpoint"%s*:%s*"([^"]+)"')
+      or home.stdout:match('"server"%s*:%s*"([^"]+)"')
+      or home.stdout:match('"home"%s*:%s*"([^"]+)"')
+    if endpoint and not endpoint:match("^unix:") then
+      return endpoint
+    end
+  end
+
+  local whoami = rex.exec({ "rex", "whoami", "--json" }, {
+    timeout = 1,
+    env = { REX_SERVER = false },
+  })
+  if not (whoami and whoami.ok and whoami.stdout) then
+    return nil
+  end
+  local endpoint = whoami.stdout:match('"endpoint"%s*:%s*"([^"]+)"')
+  if not endpoint or endpoint:match("^unix:") or endpoint:match("^npipe:") then
+    return nil
+  end
+  local current = os.getenv("REX_SERVER")
+  if current and current == endpoint then
+    return nil
+  end
+  return endpoint
+end
+
+local function session_manager_command()
+  local origin = reachable_origin_server()
+  if origin then
+    return { "/usr/bin/env", "MUX_REX_ORIGIN_SERVER=" .. origin, "mux-session-manager", "--no-popup" }
+  end
+  return { "mux-session-manager", "--no-popup" }
+end
+
 local floating_tools = {
   session_manager = {
     label = "rex-float-session-manager",
@@ -135,7 +175,9 @@ end
 
 local function new_floating_tool(ctx, tool, view)
   local options = { cwd = active_directory(ctx, view) }
-  if tool.command then
+  if tool.label == floating_tools.session_manager.label then
+    options.command = session_manager_command()
+  elseif tool.command then
     options.command = tool.command
   elseif tool.label == floating_tools.assistant.label then
     options.command = { "/bin/sh", "-lc", os.getenv("ASSISTANT") or "opencode" }

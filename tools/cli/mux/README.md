@@ -34,19 +34,28 @@ The footer shows one row of shortcut chips. On a narrow terminal or popup it dro
 
 ## Rex previous session
 
-After you switch between local Rex sessions with Mux, the picker stars the
-session you just left and puts it first. Mux stores the switch by session ID,
-so renaming the previous session does not lose its place. Rex does not expose
-read-only focus history, so Mux cannot track switches made outside the picker.
+After you switch Rex sessions with Mux, the picker stars the session you just
+left and puts it first. That includes local-to-local, local-to-remote, and
+remote-to-local switches. Mux stores both servers and session IDs, so renaming
+the previous session does not lose its place. Rex does not expose read-only
+focus history, so Mux cannot track switches made outside the picker.
 
 ## Rex remotes
 
 When using the Rex backend, configure remote Rex hosts in
 `~/.config/tmux-session-manager/config.json`. They are queried in parallel
-with the local server. Remote sessions are appended after local candidates and
-shown as cyan `↗ <session> (remote:<name>)` entries.
+with the local server. Remote sessions stay labelled as cyan
+`↗ <session> (remote:<name>)` entries. Local sessions stay unlabelled.
 The last successful remote listing is cached, so later picker launches show
 remote rows immediately while refreshing them in the background.
+
+If the picker opens from a remote Rex session, default `rex` commands talk to
+that remote (`REX_SERVER`). Mux still lists the origin or local server's
+sessions, so the session you left remains available. Set `rex_origin_server`
+when the origin address cannot be discovered automatically, or pass
+`MUX_REX_ORIGIN_SERVER`. One unreachable server does not hide the other
+server's rows. Selecting a local session from that remote picker switches the
+origin server's app client.
 
 ```json
 {

@@ -81,11 +81,17 @@ async fn main() -> Result<()> {
     };
     let backend: Arc<dyn SessionBackend> = match requested_backend {
         "tmux" => Arc::new(TmuxClient::new()),
-        "rex" => Arc::new(RexClient::new().with_remotes(config.rex_remotes.clone())),
+        "rex" => Arc::new(
+            RexClient::new()
+                .with_remotes(config.rex_remotes.clone())
+                .with_origin_server(config.rex_origin_server.clone()),
+        ),
         "mock" => Arc::new(MockBackend::demo()),
-        _ if RexClient::new().is_inside() => {
-            Arc::new(RexClient::new().with_remotes(config.rex_remotes.clone()))
-        }
+        _ if RexClient::new().is_inside() => Arc::new(
+            RexClient::new()
+                .with_remotes(config.rex_remotes.clone())
+                .with_origin_server(config.rex_origin_server.clone()),
+        ),
         _ => Arc::new(TmuxClient::new()),
     };
 

@@ -156,11 +156,25 @@ pub fn refresh_aliases(primary: &Path, aliases: &[&str], bytes: &[u8]) -> Result
             continue;
         }
         if dest.is_symlink() || !dest.exists() {
-            let _ = fs::remove_file(&dest);
             #[cfg(unix)]
             {
-                std::os::unix::fs::symlink(primary.file_name().unwrap_or_default(), &dest)
-                    .map_err(|e| install_io(&dest, e))?;
+                let target = primary.file_name().unwrap_or_default();
+                if dest.is_symlink()
+                    && fs::read_link(&dest).ok().as_deref() == Some(Path::new(target))
+                {
+                    continue;
+                }
+                let tmp = dir.join(format!(
+                    ".{alias}.{}.{}.tmp",
+                    std::process::id(),
+                    now_nanos()
+                ));
+                let _ = fs::remove_file(&tmp);
+                std::os::unix::fs::symlink(target, &tmp).map_err(|e| install_io(&dest, e))?;
+                if let Err(e) = fs::rename(&tmp, &dest) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(install_io(&dest, e));
+                }
             }
             #[cfg(not(unix))]
             {
@@ -217,6 +231,15 @@ mod tests {
                 fs::read_link(dir.path().join("tmux-session-manager")).unwrap(),
                 PathBuf::from("mux-session-manager")
             );
+            let alias = dir.path().join("mux");
+            fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink("other", &alias).unwrap();
+            refresh_aliases(&dest, &["mux"], b"bin").unwrap();
+            assert_eq!(
+                fs::read_link(&alias).unwrap(),
+                PathBuf::from("mux-session-manager")
+            );
+            assert!(alias.is_symlink());
         }
     }
 }

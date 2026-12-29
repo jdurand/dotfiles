@@ -223,9 +223,14 @@ install_one() {
 install_alias() {
   name=$1
   dest=$PREFIX/$name
+  if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$BINARY" ]; then
+    return 0
+  fi
   if [ -L "$dest" ] || [ ! -e "$dest" ]; then
-    rm -f "$dest"
-    ln -s "$BINARY" "$dest" || die "couldn't create $dest. Nothing was installed"
+    tmp=$(mktemp "$PREFIX/.$name.XXXXXX") || die "couldn't create a temp alias for $dest. Nothing was installed"
+    rm -f "$tmp"
+    ln -s "$BINARY" "$tmp" || die "couldn't create $dest. Nothing was installed"
+    mv -f "$tmp" "$dest" || die "couldn't replace $dest. Nothing was installed"
     return 0
   fi
   if [ -f "$dest" ]; then
@@ -301,10 +306,42 @@ print(max(stable, key=lambda c: key(c[2]))[1])
 PY
 }
 
+# HTTPS anywhere. Plain HTTP only on loopback, matching the Rust updater.
+require_safe_url() {
+  url=$1
+  case "$url" in
+    https://*) return 0 ;;
+    http://*)
+      rest=${url#http://}
+      authority=${rest%%/*}
+      authority=${authority%%\?*}
+      authority=${authority%%\#*}
+      case "$authority" in
+        *@*) die "$url is plain http with userinfo. Nothing was installed" ;;
+      esac
+      host=$authority
+      case "$host" in
+        \[*\]) host=${host#\[}; host=${host%%\]*} ;;
+        *:*) host=${host%:*} ;;
+      esac
+      case "$host" in
+        localhost|127.0.0.1|::1) return 0 ;;
+      esac
+      die "$url is plain http; only loopback is allowed for tests. Nothing was installed"
+      ;;
+    *) die "$url isn't an http(s) URL. Nothing was installed" ;;
+  esac
+}
+
 fetch() {
   url=$1
   dest=$2
-  curl -fsSL --connect-timeout 10 --max-time 180 -A "mux-install-release" -o "$dest" "$url" \
+  require_safe_url "$url"
+  proto='=https'
+  case "$url" in
+    http://*) proto='=http,https' ;;
+  esac
+  curl -fsSL --proto "$proto" --proto-redir "$proto" --connect-timeout 10 --max-time 180 -A "mux-install-release" -o "$dest" "$url" \
     || die "can't download $url. Nothing was installed"
 }
 
@@ -354,6 +391,8 @@ main() {
   if [ "$(uname -s)" = Linux ] && [ "$(linux_libc)" = musl ]; then
     die "no build for Linux/$(uname -m) (musl). Releases are glibc. Nothing was installed"
   fi
+  require_safe_url "$API"
+  require_safe_url "$DOWNLOAD_BASE"
   command -v curl >/dev/null 2>&1 || die 'curl is required. Nothing was installed'
   command -v tar >/dev/null 2>&1 || die 'tar is required. Nothing was installed'
   command -v python3 >/dev/null 2>&1 || die 'python3 is required to read the GitHub release list. Nothing was installed'

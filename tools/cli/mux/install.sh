@@ -57,9 +57,13 @@ for alias in mux tmux-session-manager; do
     echo "error: $link is a directory. Nothing was installed" >&2
     exit 1
   fi
-  if [ -L "$link" ] || [ ! -e "$link" ]; then
-    rm -f "$link"
-    ln -s "$BIN_NAME" "$link"
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$BIN_NAME" ]; then
+    :
+  elif [ -L "$link" ] || [ ! -e "$link" ]; then
+    tmp="$(mktemp "$PREFIX/.$alias.XXXXXX")"
+    rm -f "$tmp"
+    ln -s "$BIN_NAME" "$tmp"
+    mv -f "$tmp" "$link"
   elif [ -f "$link" ] && ! cmp -s "$src" "$link"; then
     if [ -d "$link.prev" ]; then
       echo "error: $link.prev is a directory. Nothing was installed" >&2

@@ -50,11 +50,24 @@ EOF
 
 linux_libc() {
   if command -v ldd >/dev/null 2>&1; then
-    case "$(ldd --version 2>&1 || true)" in
+    ldd_version=$(ldd --version 2>&1 || true)
+    case "$ldd_version" in
       *[Mm]usl*) printf '%s\n' musl; return 0 ;;
     esac
+    # A glibc host can also have musl installed. Trust a positive glibc
+    # identification before looking for musl loader files.
+    case "$ldd_version" in
+      *"GNU libc"*|*"GNU C Library"*|*GLIBC*|*glibc*)
+        printf '%s\n' gnu
+        return 0
+        ;;
+    esac
   fi
-  if [ -e /lib/ld-musl-x86_64.so.1 ] || [ -e /lib/ld-musl-aarch64.so.1 ]; then
+  musl_x86=${MUX_LIBC_LOADER_DIR:+$MUX_LIBC_LOADER_DIR/ld-musl-x86_64.so.1}
+  musl_arm=${MUX_LIBC_LOADER_DIR:+$MUX_LIBC_LOADER_DIR/ld-musl-aarch64.so.1}
+  [ -n "$musl_x86" ] || musl_x86=/lib/ld-musl-x86_64.so.1
+  [ -n "$musl_arm" ] || musl_arm=/lib/ld-musl-aarch64.so.1
+  if [ -e "$musl_x86" ] || [ -e "$musl_arm" ]; then
     printf '%s\n' musl
     return 0
   fi

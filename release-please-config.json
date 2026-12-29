@@ -10,7 +10,6 @@
       "changelog-path": "CHANGELOG.md",
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": false,
-      "release-as": "0.1.0",
       "draft": true,
       "force-tag-creation": true,
       "pull-request-title-pattern": "chore(main): release mux ${version}",

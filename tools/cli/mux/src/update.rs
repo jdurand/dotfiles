@@ -59,22 +59,13 @@ pub enum UpdateCommand {
 }
 
 pub fn parse_update(argv: &[String]) -> Option<Result<UpdateCommand, String>> {
-    let mut i = 1usize;
-    while i < argv.len() {
-        let arg = argv[i].as_str();
-        if arg == "--" {
-            return None;
-        }
-        if arg == "update" || arg == "upgrade" {
-            return Some(parse_update_flags(&argv[i + 1..]));
-        }
-        if arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return None;
+    // `update` / `upgrade` is a subcommand only as the first argument.
+    // Skipping leading options would treat `mux --help update`,
+    // `mux --version update`, and `mux --backend update` as an update.
+    match argv.get(1).map(String::as_str) {
+        Some("update" | "upgrade") => Some(parse_update_flags(&argv[2..])),
+        _ => None,
     }
-    None
 }
 
 fn parse_update_flags(args: &[String]) -> Result<UpdateCommand, String> {
@@ -394,5 +385,8 @@ mod tests {
         );
         assert!(parse_update(&["mux".into(), "--help".into()]).is_none());
         assert!(parse_update(&["mux".into()]).is_none());
+        assert!(parse_update(&["mux".into(), "--help".into(), "update".into()]).is_none());
+        assert!(parse_update(&["mux".into(), "--version".into(), "update".into()]).is_none());
+        assert!(parse_update(&["mux".into(), "--backend".into(), "update".into()]).is_none());
     }
 }

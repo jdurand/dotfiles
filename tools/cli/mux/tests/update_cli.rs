@@ -97,6 +97,46 @@ fn bin(name: &str) -> Command {
 }
 
 #[test]
+fn leading_options_do_not_dispatch_update() {
+    let help = bin("mux").args(["--help", "update"]).output().unwrap();
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.status.success(),
+        "{}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    assert!(help_out.contains("Usage:"), "{help_out}");
+    assert!(
+        !help_out.contains("Download and install a mux release"),
+        "{help_out}"
+    );
+
+    let version = bin("mux").args(["--version", "update"]).output().unwrap();
+    let version_out = String::from_utf8_lossy(&version.stdout);
+    assert!(
+        version.status.success(),
+        "{}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    assert!(
+        version_out.contains(env!("CARGO_PKG_VERSION")),
+        "{version_out}"
+    );
+
+    let backend = bin("mux").args(["--backend", "update"]).output().unwrap();
+    let backend_err = String::from_utf8_lossy(&backend.stderr);
+    assert!(!backend.status.success());
+    assert!(
+        backend_err.contains("update") || backend_err.contains("backend"),
+        "{backend_err}"
+    );
+    assert!(
+        !backend_err.contains("Nothing was installed"),
+        "{backend_err}"
+    );
+}
+
+#[test]
 fn update_help_prints_to_stdout_and_succeeds() {
     let out = bin("mux").args(["update", "--help"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);

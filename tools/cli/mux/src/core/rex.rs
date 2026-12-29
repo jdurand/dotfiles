@@ -56,6 +56,8 @@ struct SessionSwitch {
     from_label: Option<String>,
     #[serde(default)]
     to_label: Option<String>,
+    #[serde(default)]
+    origin_server: Option<String>,
 }
 
 impl SessionSwitch {
@@ -80,14 +82,14 @@ impl SessionSwitch {
         Ok(())
     }
 
-    fn previous_session<'a>(
+    fn previous_session(
         &self,
         host_id: Option<&str>,
         client: Option<&str>,
         current_id: Option<&str>,
         current_server: Option<&str>,
-        sessions: &'a [TmuxSession],
-    ) -> Option<&'a str> {
+        sessions: &[TmuxSession],
+    ) -> Option<String> {
         if self.from == self.to {
             return None;
         }
@@ -116,13 +118,16 @@ impl SessionSwitch {
             .iter()
             .find(|session| session.id == self.from && !is_floating_session(&session.name))
         {
-            return Some(session.name.as_str());
+            return Some(session.name.clone());
         }
         let label = self.from_label.as_deref()?;
-        sessions
-            .iter()
-            .find(|session| session.name == label && !is_floating_session(&session.name))
-            .map(|session| session.name.as_str())
+        if is_floating_session(label) {
+            return None;
+        }
+        if sessions.iter().any(|session| session.name == label) || label.contains(" (remote:") {
+            return Some(label.to_string());
+        }
+        None
     }
 }
 
@@ -479,7 +484,7 @@ impl RexClient {
             candidates.push(ServerTarget::Named(origin.clone()));
         }
         if let Some(last) = SessionSwitch::load() {
-            if let Some(server) = last.from_server.filter(|server| !server.is_empty()) {
+            if let Some(server) = last.origin_server.filter(|server| !server.is_empty()) {
                 candidates.push(ServerTarget::Named(server));
             }
         }
@@ -666,12 +671,12 @@ impl RexClient {
         if session.starts_with("session:") {
             return Ok(session.to_string());
         }
-        let (remote, label) = self.remote_target(session);
+        let (remote, configured_label) = self.remote_target(session);
+        let label = remote_session_label(session).unwrap_or(configured_label);
         let sessions = if let Some(remote) = remote {
             self.json_for_server(&remote.server, remote.timeout_ms, &["ls", "--json"])
                 .await?
-        } else if let Some((_, host)) = session.rsplit_once(" (remote:") {
-            let host = host.trim_end_matches(')');
+        } else if let Some(host) = remote_host(session) {
             let server = self
                 .remotes
                 .iter()
@@ -814,8 +819,45 @@ impl RexClient {
             to_server: to.server,
             from_label: from.label,
             to_label: to.label,
+            origin_server: self.preserved_origin(whoami),
         }
         .save();
+    }
+
+    async fn current_session_label(&self, whoami: &Value, session_id: &str) -> Option<String> {
+        let listed = if Self::is_remote_context(whoami) {
+            self.local_session_list().await.ok()?
+        } else {
+            self.session_list_for_unlabelled().await.ok()?
+        };
+        let label = session_label_for_id(&listed, session_id)?;
+        if Self::is_remote_context(whoami) {
+            let server = Self::current_server_id(whoami)?;
+            Some(self.labelled_remote_name(&label, &server, Some(whoami)))
+        } else {
+            Some(label)
+        }
+    }
+
+    fn preserved_origin(&self, whoami: &Value) -> Option<String> {
+        if let Some(origin) = SessionSwitch::load().and_then(|last| last.origin_server) {
+            if !origin.is_empty() {
+                return Some(origin);
+            }
+        }
+        if let Ok(origin) = std::env::var("MUX_REX_ORIGIN_SERVER") {
+            let origin = origin.trim().to_string();
+            if !origin.is_empty() {
+                return Some(origin);
+            }
+        }
+        if let Some(origin) = &self.origin_server {
+            return Some(origin.clone());
+        }
+        if !Self::is_remote_context(whoami) {
+            return Self::current_server_id(whoami);
+        }
+        None
     }
 
     async fn select_client(&self, session_id: &str, session_label: Option<&str>) -> Result<()> {
@@ -846,12 +888,17 @@ impl RexClient {
         .await?;
         if let Some(from) = current_session {
             let server = Self::current_server_id(&whoami);
+            let from_label = self
+                .local_session_list()
+                .await
+                .ok()
+                .and_then(|listed| session_label_for_id(&listed, from));
             self.record_switch(
                 &whoami,
                 SwitchEnd {
                     server: server.clone(),
                     id: from.to_string(),
-                    label: None,
+                    label: from_label,
                 },
                 SwitchEnd {
                     server,
@@ -880,25 +927,34 @@ impl RexClient {
             )
             .await?;
         let requested = std::env::var("REX_CLIENT").ok();
-        let app = clients["clients"]
+        let apps: Vec<&Value> = clients["clients"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|client| {
-                if client["info"]["kind"].as_str() != Some("app") {
-                    return false;
-                }
-                if require_unix {
-                    requested.as_deref().is_none_or(|id| client["client_id"].as_str() == Some(id))
-                        && (requested.is_some()
-                            || client["principal"]["transport"].as_str() == Some("unix"))
-                } else {
-                    true
-                }
-            })
-            .ok_or_else(|| {
-                anyhow!("No Rex app client is connected to server '{server}'; open Rex on that host first")
-            })?;
+            .filter(|client| client["info"]["kind"].as_str() == Some("app"))
+            .collect();
+        let app = if require_unix {
+            requested
+                .as_deref()
+                .and_then(|id| {
+                    apps.iter()
+                        .copied()
+                        .find(|client| client["client_id"].as_str() == Some(id))
+                })
+                .or_else(|| {
+                    apps.iter()
+                        .copied()
+                        .find(|client| client["principal"]["transport"].as_str() == Some("unix"))
+                })
+                .or_else(|| apps.first().copied())
+        } else {
+            apps.first().copied()
+        }
+        .ok_or_else(|| {
+            anyhow!(
+                "No Rex app client is connected to server '{server}'; open Rex on that host first"
+            )
+        })?;
         let client_id = app["client_id"]
             .as_str()
             .ok_or_else(|| anyhow!("Rex app client has no ID"))?;
@@ -924,12 +980,13 @@ impl RexClient {
             ));
         }
         if let Some(from) = from_whoami["session_id"].as_str() {
+            let from_label = self.current_session_label(from_whoami, from).await;
             self.record_switch(
                 from_whoami,
                 SwitchEnd {
                     server: Self::current_server_id(from_whoami),
                     id: from.to_string(),
-                    label: None,
+                    label: from_label,
                 },
                 SwitchEnd {
                     server: Some(server.to_string()),
@@ -1056,7 +1113,7 @@ impl SessionBackend for RexClient {
             .ok()
             .and_then(Self::current_server_id);
 
-        let mut sessions = if remote_context && !origin_sessions.is_empty() {
+        let mut sessions = if remote_context {
             origin_sessions
         } else {
             default_sessions.clone()
@@ -1094,19 +1151,19 @@ impl SessionBackend for RexClient {
                 .map(|session| session.name.clone())
         });
         let (active_sessions, scratch_sessions) = Self::categorize(&sessions, &current);
+        let mut previous_lookup = sessions.clone();
+        previous_lookup.extend(self.cached_sessions());
         let previous_session = SessionSwitch::load().and_then(|last_switch| {
-            last_switch
-                .previous_session(
-                    current_whoami
-                        .as_ref()
-                        .ok()
-                        .and_then(|whoami| whoami["host_id"].as_str()),
-                    std::env::var("REX_CLIENT").ok().as_deref(),
-                    current_id.as_deref(),
-                    current_server.as_deref(),
-                    &sessions,
-                )
-                .map(str::to_string)
+            last_switch.previous_session(
+                current_whoami
+                    .as_ref()
+                    .ok()
+                    .and_then(|whoami| whoami["host_id"].as_str()),
+                std::env::var("REX_CLIENT").ok().as_deref(),
+                current_id.as_deref(),
+                current_server.as_deref(),
+                &previous_lookup,
+            )
         });
         Ok(SessionContext::new()
             .with_backend("rex")
@@ -1170,7 +1227,7 @@ impl SessionBackend for RexClient {
                     }
                 };
                 return self
-                    .select_on_server(&server, &id, Some(session), whoami, false)
+                    .select_on_server(&server, &id, Some(session), whoami, true)
                     .await;
             }
         }
@@ -1442,6 +1499,20 @@ fn remote_host(name: &str) -> Option<&str> {
         .and_then(|(_, host)| host.strip_suffix(')'))
 }
 
+fn remote_session_label(name: &str) -> Option<&str> {
+    name.rsplit_once(" (remote:")
+        .and_then(|(label, host)| host.strip_suffix(')').map(|_| label))
+}
+
+fn session_label_for_id(listed: &Value, session_id: &str) -> Option<String> {
+    listed["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["session_id"].as_str() == Some(session_id))
+        .and_then(|item| item["label"].as_str().map(str::to_string))
+}
+
 fn merge_remote_listings(
     cached: Vec<TmuxSession>,
     refreshed: Vec<(String, Option<Vec<TmuxSession>>)>,
@@ -1479,6 +1550,7 @@ mod tests {
             to_server: None,
             from_label: None,
             to_label: None,
+            origin_server: None,
         };
         let sessions = [TmuxSession {
             id: "session:a".into(),
@@ -1494,14 +1566,16 @@ mod tests {
             last_switch.previous_session(Some("local"), Some("app"), Some(current), None, sessions)
         };
 
-        assert_eq!(previous("session:b", &sessions), Some("renamed"));
-        assert_eq!(previous("session:c", &sessions), None);
-        assert_eq!(previous("session:b", &[]), None);
+        assert_eq!(previous("session:b", &sessions).as_deref(), Some("renamed"));
+        assert_eq!(previous("session:c", &sessions).as_deref(), None);
+        assert_eq!(previous("session:b", &[]).as_deref(), None);
         assert_eq!(
-            last_switch.previous_session(Some("local"), None, Some("session:b"), None, &sessions),
+            last_switch
+                .previous_session(Some("local"), None, Some("session:b"), None, &sessions)
+                .as_deref(),
             None
         );
-        assert_eq!(previous("session:b", &scratch), None);
+        assert_eq!(previous("session:b", &scratch).as_deref(), None);
     }
 
     #[test]
@@ -1515,6 +1589,7 @@ mod tests {
             to_server: Some("studio".into()),
             from_label: Some("dotfiles".into()),
             to_label: Some("api (remote:studio)".into()),
+            origin_server: Some("unix:///tmp/rex.sock".into()),
         };
         let sessions = [TmuxSession {
             id: "session:local".into(),
@@ -1525,23 +1600,27 @@ mod tests {
             current_path: None,
         }];
         assert_eq!(
-            last_switch.previous_session(
-                Some("remote-host"),
-                None,
-                Some("session:remote"),
-                Some("studio"),
-                &sessions
-            ),
+            last_switch
+                .previous_session(
+                    Some("remote-host"),
+                    None,
+                    Some("session:remote"),
+                    Some("studio"),
+                    &sessions
+                )
+                .as_deref(),
             Some("dotfiles")
         );
         assert_eq!(
-            last_switch.previous_session(
-                Some("remote-host"),
-                None,
-                Some("session:other"),
-                Some("studio"),
-                &sessions
-            ),
+            last_switch
+                .previous_session(
+                    Some("remote-host"),
+                    None,
+                    Some("session:other"),
+                    Some("studio"),
+                    &sessions
+                )
+                .as_deref(),
             None
         );
     }

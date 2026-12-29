@@ -76,7 +76,12 @@ log_path = os.environ.get("FAKE_REX_LOG")
 args = sys.argv[1:]
 if log_path:
     with open(log_path, "a", encoding="utf-8") as log:
-        log.write(json.dumps({"server_flag": None, "env": os.environ.get("REX_SERVER"), "args": args}) + "\n")
+        server_flag = None
+        for i, arg in enumerate(args):
+            if arg in ("--server", "-S") and i + 1 < len(args):
+                server_flag = args[i + 1]
+                break
+        log.write(json.dumps({"server_flag": server_flag, "env": os.environ.get("REX_SERVER"), "args": args}) + "\n")
 
 server = None
 client = None
@@ -271,10 +276,22 @@ async fn remote_reopen_lists_local_sessions_and_preselects_the_previous_one() {
         .iter()
         .any(|name| name == "web (remote:studio)"));
 
+    fs::write(fake.log_path(), "").unwrap();
     remote.switch_session("dotfiles").await.unwrap();
     let log = fs::read_to_string(fake.log_path()).unwrap();
+    let selected_origin = log.lines().any(|line| {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        let args = entry["args"].as_array().cloned().unwrap_or_default();
+        let is_select = args
+            .iter()
+            .any(|arg| arg.as_str() == Some("session.select"));
+        let server = entry["server_flag"].as_str().unwrap_or("");
+        is_select && (server == "local" || server == "unix:///tmp/local-rex.sock")
+    });
     assert!(
-        log.contains("\"--server\", \"local\"") || log.contains("unix:///tmp/local-rex.sock"),
+        selected_origin,
         "switching back to a local session must target the origin server: {log}"
     );
 }
@@ -317,8 +334,12 @@ async fn unreachable_server_still_lists_the_other_servers_sessions() {
     let context = rex.get_session_context().await.unwrap();
     let listed = names(&context.all_tmux_sessions);
     assert!(
-        listed.iter().any(|name| name.contains("api")),
-        "reachable remote sessions should still appear: {listed:?}"
+        listed.iter().any(|name| name == "api (remote:studio)"),
+        "reachable remote sessions should still appear labelled: {listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|name| name == "api"),
+        "unreachable origin must not turn remote sessions into local rows: {listed:?}"
     );
 
     let remotes = rex.get_remote_sessions().await.unwrap();
@@ -328,6 +349,36 @@ async fn unreachable_server_still_lists_the_other_servers_sessions() {
             .any(|session| session.name.contains("(remote:studio)")),
         "studio rows should survive an unreachable origin/office: {:?}",
         names(&remotes)
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_to_local_reopen_preselects_the_previous_remote_session() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let fake = FakeRex::new();
+    let _env = EnvGuard::set(&[
+        ("FAKE_REX_STATE", fake.state_path().display().to_string()),
+        ("XDG_CACHE_HOME", fake.cache_dir().display().to_string()),
+        ("REX_BLOCK", "block:local".into()),
+        ("REX_SERVER", "unix:///tmp/local-rex.sock".into()),
+        ("REX_CLIENT", "client:local-app".into()),
+    ]);
+    std::env::remove_var("MUX_REX_ORIGIN_SERVER");
+
+    let rex = client(&fake);
+    rex.switch_session("api (remote:studio)").await.unwrap();
+    std::env::set_var("REX_SERVER", "studio");
+    let remote = client(&fake);
+    remote.switch_session("dotfiles").await.unwrap();
+
+    std::env::set_var("REX_SERVER", "unix:///tmp/local-rex.sock");
+    let local = client(&fake);
+    let context = local.get_session_context().await.unwrap();
+    assert_eq!(context.current_session.as_deref(), Some("dotfiles"));
+    assert_eq!(
+        context.previous_session.as_deref(),
+        Some("api (remote:studio)")
     );
 }
 

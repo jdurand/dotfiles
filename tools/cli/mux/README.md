@@ -45,10 +45,10 @@ focus history, so Mux cannot track switches made outside the picker.
 When using the Rex backend, configure remote Rex hosts in the Mux config
 file. `$XDG_CONFIG_HOME/tmux-session-manager/config.json` wins when that
 variable is set. Otherwise the file is
-`~/Library/Application Support/tmux-session-manager/config.json` on macOS and
-`~/.config/tmux-session-manager/config.json` on Linux. A `~/.config` file is
-still read on macOS when the platform file is absent. Remote hosts are queried
-in parallel with the local server. Remote sessions stay labelled as cyan
+`~/.config/tmux-session-manager/config.json`. On macOS, if that file is
+absent, Mux also reads
+`~/Library/Application Support/tmux-session-manager/config.json`. Remote
+hosts are queried in parallel with the local server. Remote sessions stay labelled as cyan
 `↗ <session> (remote:<name>)` entries. Local sessions stay unlabelled.
 The last successful remote listing is cached under the Mux cache directory:
 `$XDG_CACHE_HOME/mux-session-manager` when set, otherwise
@@ -232,10 +232,9 @@ The helper refuses a dirty tree, a branch other than `main`, an invalid or non-i
 - `tmuxinator`: Tmuxinator configuration sessions; Rex natively compiles supported YAML into sessions, windows, and panes
 
 **Dynamic Plugins** (runtime loading):
-- Drop `.so`/`.dylib` files in the Mux plugin directory beside the config file
-  (`~/Library/Application Support/tmux-session-manager/plugins` on macOS,
-  `~/.config/tmux-session-manager/plugins` on Linux, or under
-  `$XDG_CONFIG_HOME` when that variable is set)
+- Drop `.so`/`.dylib` files in `~/.config/tmux-session-manager/plugins`,
+  or under `$XDG_CONFIG_HOME/tmux-session-manager/plugins` when that
+  variable is set
 - No recompilation needed for new plugins
 - Example template: `make plugin-template`
 

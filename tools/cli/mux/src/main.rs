@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
     let force_no_popup = matches.get_flag("no-popup");
     if backend.kind() == core::backend::BackendKind::Tmux && backend.is_inside() && !force_no_popup
     {
-        return show_tmux_popup();
+        return show_tmux_popup(&matches);
     }
 
     let mut plugin_manager = PluginManager::with_backend(backend.clone());
@@ -102,20 +102,25 @@ async fn main() -> Result<()> {
     picker::run(&mut config, Arc::new(plugin_manager), backend, icons).await
 }
 
-fn show_tmux_popup() -> Result<()> {
+fn show_tmux_popup(matches: &clap::ArgMatches) -> Result<()> {
     let exe = std::env::current_exe()?;
+    let mut command = shell_quote(&exe.display().to_string());
+    if let Some(backend) = matches.get_one::<String>("backend") {
+        command.push_str(" --backend ");
+        command.push_str(&shell_quote(backend));
+    }
+    if matches.get_flag("no-icons") {
+        command.push_str(" --no-icons");
+    }
+    command.push_str(" --no-popup");
     std::process::Command::new("tmux")
-        .args([
-            "display-popup",
-            "-E",
-            "-w",
-            "60%",
-            "-h",
-            "40%",
-            &format!("{} --no-popup", exe.display()),
-        ])
+        .args(["display-popup", "-E", "-w", "60%", "-h", "40%", &command])
         .status()?;
     Ok(())
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 async fn doctor_command(

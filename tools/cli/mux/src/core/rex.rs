@@ -571,16 +571,6 @@ impl SessionBackend for RexClient {
         self.cached_sessions()
     }
 
-    fn refresh_remote_sessions_in_background(&self) {
-        if self.remotes.is_empty() {
-            return;
-        }
-        tokio::spawn(Self::fetch_remote_sessions(
-            self.binary.clone(),
-            self.remotes.clone(),
-        ));
-    }
-
     async fn get_session_path(&self, session: &str) -> Result<Option<String>> {
         let inspect = self.inspect(session).await?;
         let Some(block) = self.focused_tiled_block(&inspect).await else {
@@ -628,8 +618,9 @@ impl SessionBackend for RexClient {
             args.extend(["--cwd", path]);
         }
         args.push("--json");
+        let result = self.output(&args).await.map(|_| ());
         self.invalidate_list_cache().await;
-        self.output(&args).await.map(|_| ())
+        result
     }
     async fn kill_session(&self, session: &str) -> Result<()> {
         let result = self
@@ -704,6 +695,7 @@ impl SessionBackend for RexClient {
     }
     async fn create_project(&self, project: &TmuxinatorProject) -> Result<()> {
         let created = self.create_from_request(project).await?;
+        self.invalidate_list_cache().await;
         let session_id = created["session_id"]
             .as_str()
             .ok_or_else(|| anyhow!("Rex did not return a session ID"))?;

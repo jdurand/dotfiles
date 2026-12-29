@@ -32,6 +32,18 @@ fn streaming_promotes_worktree_over_active_duplicate() {
 }
 
 #[test]
+fn authoritative_remote_refresh_drops_stale_rows() {
+    let mut state = PickerState::new(false);
+    state.merge_sessions(vec![item("dotfiles", "recent", 0)]);
+    state.merge_sessions(vec![item("api (remote:studio)", "active", 10)]);
+    state.replace_remote_sessions(vec![item("web (remote:studio)", "active", 10)]);
+    let names: Vec<_> = state.items.iter().map(|item| item.name.as_str()).collect();
+    assert!(names.contains(&"dotfiles"));
+    assert!(names.contains(&"web (remote:studio)"));
+    assert!(!names.contains(&"api (remote:studio)"));
+}
+
+#[test]
 fn remote_rows_are_searchable() {
     let items = vec![
         item("api", "active", 10),

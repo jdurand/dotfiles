@@ -107,6 +107,11 @@ impl PickerState {
         self.restore_selection(selected_name);
     }
 
+    pub fn replace_remote_sessions(&mut self, remotes: Vec<SessionItem>) {
+        self.items.retain(|item| !item.name.contains(" (remote:"));
+        self.merge_sessions(remotes);
+    }
+
     pub fn push_query_char(&mut self, ch: char) {
         self.query.push(ch);
         self.refilter();

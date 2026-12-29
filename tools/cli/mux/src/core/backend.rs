@@ -34,8 +34,6 @@ pub trait SessionBackend: Send + Sync {
     fn cached_remote_sessions(&self) -> Vec<TmuxSession> {
         Vec::new()
     }
-    /// Refresh cached remote sessions without delaying an already-visible picker.
-    fn refresh_remote_sessions_in_background(&self) {}
     async fn has_session(&self, session: &str) -> bool;
     async fn get_session_path(&self, session: &str) -> Result<Option<String>>;
     async fn switch_session(&self, session: &str) -> Result<()>;

@@ -35,6 +35,8 @@ enum PickerEvent {
     Sessions(Vec<SessionItem>),
     Replace(Vec<SessionItem>),
     Remotes(Vec<SessionItem>),
+    ReplaceRemotes(Vec<SessionItem>),
+    Failed(String),
     Loaded,
     Preview { name: String, view: PreviewView },
     Context(SessionContext),
@@ -155,17 +157,32 @@ pub async fn run(
                         dirty = true;
                     }
                     PickerEvent::Remotes(sessions) => {
-                        context.add_remote_sessions(
-                            sessions.iter().map(|item| crate::core::session::TmuxSession {
-                                id: item.name.clone(),
-                                name: item.name.clone(),
-                                last_attached: item.timestamp,
-                                windows: 0,
-                                attached: false,
-                                current_path: item.metadata.path.clone(),
-                            }).collect()
-                        );
+                        add_remote_context(&mut context, &sessions);
                         state.merge_sessions(sessions);
+                        schedule_preview(
+                            &state,
+                            &mut preview_deadline,
+                            &mut preview_target,
+                            &mut preview_view,
+                            &cache,
+                        );
+                        dirty = true;
+                    }
+                    PickerEvent::ReplaceRemotes(sessions) => {
+                        add_remote_context(&mut context, &sessions);
+                        state.replace_remote_sessions(sessions);
+                        schedule_preview(
+                            &state,
+                            &mut preview_deadline,
+                            &mut preview_target,
+                            &mut preview_view,
+                            &cache,
+                        );
+                        dirty = true;
+                    }
+                    PickerEvent::Failed(error) => {
+                        state.loading = false;
+                        state.status = Some(error);
                         dirty = true;
                     }
                     PickerEvent::Loaded => {
@@ -248,8 +265,10 @@ fn spawn_discovery(
     tokio::spawn(async move {
         let context = match backend.get_session_context().await {
             Ok(context) => context,
-            Err(_) => {
-                let _ = tx.send(PickerEvent::Loaded);
+            Err(error) => {
+                let _ = tx.send(PickerEvent::Failed(format!(
+                    "could not list sessions: {error}"
+                )));
                 return;
             }
         };
@@ -258,7 +277,6 @@ fn spawn_discovery(
         let cached_remotes = backend.cached_remote_sessions();
         if !cached_remotes.is_empty() {
             let _ = tx.send(PickerEvent::Remotes(remote_items(cached_remotes)));
-            backend.refresh_remote_sessions_in_background();
         }
 
         plugin_manager
@@ -268,9 +286,7 @@ fn spawn_discovery(
             .await;
 
         if let Ok(remotes) = backend.get_remote_sessions().await {
-            if !remotes.is_empty() {
-                let _ = tx.send(PickerEvent::Remotes(remote_items(remotes)));
-            }
+            let _ = tx.send(PickerEvent::ReplaceRemotes(remote_items(remotes)));
         }
 
         let _ = tx.send(PickerEvent::Loaded);
@@ -547,7 +563,31 @@ async fn refresh(
         if let Ok(sessions) = plugin_manager.discover_all_sessions(&next).await {
             let _ = tx.send(PickerEvent::Replace(sessions));
         }
+        if let Ok(remotes) = backend.get_remote_sessions().await {
+            let _ = tx.send(PickerEvent::ReplaceRemotes(remote_items(remotes)));
+        } else {
+            let cached = backend.cached_remote_sessions();
+            if !cached.is_empty() {
+                let _ = tx.send(PickerEvent::Remotes(remote_items(cached)));
+            }
+        }
     }
+}
+
+fn add_remote_context(context: &mut SessionContext, sessions: &[SessionItem]) {
+    context.add_remote_sessions(
+        sessions
+            .iter()
+            .map(|item| crate::core::session::TmuxSession {
+                id: item.name.clone(),
+                name: item.name.clone(),
+                last_attached: item.timestamp,
+                windows: 0,
+                attached: false,
+                current_path: item.metadata.path.clone(),
+            })
+            .collect(),
+    );
 }
 
 fn write_timing(first_paint_ms: f64) {

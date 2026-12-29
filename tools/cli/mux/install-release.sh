@@ -364,9 +364,13 @@ main() {
   mkdir -p "$workdir/unpack"
   extract_binary "$workdir/$archive" "$workdir/unpack"
   chmod 0755 "$workdir/unpack/$BINARY"
-  if ! "$workdir/unpack/$BINARY" --version >/dev/null 2>&1; then
+  mkdir -p "$PREFIX" || die "can't create $PREFIX. Nothing was installed"
+  probe=$(mktemp "$PREFIX/.$BINARY.check.XXXXXX") || die "can't stage a check binary in $PREFIX. Nothing was installed"
+  if ! { cp "$workdir/unpack/$BINARY" "$probe" && chmod 0755 "$probe" && "$probe" --version >/dev/null 2>&1; }; then
+    rm -f "$probe"
     die "the mux release binary doesn't run on this machine. Linux releases are glibc. Nothing was installed"
   fi
+  rm -f "$probe"
   install_one "$workdir/unpack/$BINARY" "$BINARY"
   INSTALLED=$BINARY
   install_alias mux

@@ -187,6 +187,39 @@ fn refuses_a_binary_that_does_not_run() {
     let err = install_release(&client, &releases[0], &dest, &[], &mut |_| {}).unwrap_err();
     assert!(err.to_string().contains("doesn't run"), "{err}");
     assert_eq!(std::fs::read(&dest).unwrap(), b"old-binary");
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mux-update-check-")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "staged check binary was left behind");
+}
+
+#[test]
+fn validates_the_staged_binary_beside_the_destination() {
+    let server = fixture("0.2.0", runnable_binary(), false);
+    let client = ReleaseClient::new(TOOL, &server.base).unwrap();
+    let releases = client.list().unwrap();
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join("bin").join("mux-session-manager");
+    install_release(&client, &releases[0], &dest, &[], &mut |_| {}).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), runnable_binary());
+    let leftovers: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mux-update-check-")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "staged check binary was left behind");
 }
 
 #[test]

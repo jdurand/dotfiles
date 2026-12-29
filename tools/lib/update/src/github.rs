@@ -432,7 +432,7 @@ pub fn install_release(
         .map_err(|_| Error::Invalid(format!("{SUMS_NAME} is not text. Nothing was installed")))?;
     progress("Verifying SHA-256…");
     let bin = open_verified(&bytes, &sums, &archive, tool.binary)?;
-    validate_binary(&bin)?;
+    validate_binary(dest, &bin)?;
     progress("Installing…");
     atomic_install(dest, &bin)?;
     refresh_aliases(dest, aliases, &bin)?;
@@ -441,10 +441,22 @@ pub fn install_release(
 
 /// Run the staged binary before it replaces a working install. A release built
 /// against a newer glibc can unpack cleanly and still fail to start.
-fn validate_binary(bytes: &[u8]) -> Result<()> {
-    let dir = std::env::temp_dir();
+/// Stage next to the destination so a noexec `/tmp` does not reject a binary
+/// the install directory can run.
+fn validate_binary(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| {
+        Error::Io(format!(
+            "can't write {} — {} isn't a writable install directory ({e})",
+            dest.display(),
+            dir.display()
+        ))
+    })?;
     let path = dir.join(format!(
-        "mux-update-check-{}-{}",
+        ".mux-update-check-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

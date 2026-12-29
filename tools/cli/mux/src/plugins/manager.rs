@@ -15,10 +15,21 @@ use crate::plugins::{
     SessionPlugin,
 };
 
+struct LoadedPlugin {
+    // Drop the plugin before the library so plugin destructors still run in loaded code.
+    plugin: Box<dyn DynamicPlugin>,
+    _library: Library,
+}
+
+impl LoadedPlugin {
+    fn plugin(&self) -> &dyn DynamicPlugin {
+        self.plugin.as_ref()
+    }
+}
+
 pub struct PluginManager {
     builtin_plugins: Vec<Arc<dyn SessionPlugin>>,
-    dynamic_plugins: Vec<Arc<Box<dyn DynamicPlugin>>>,
-    _libraries: Vec<Library>,
+    dynamic_plugins: Vec<Arc<LoadedPlugin>>,
 }
 
 impl PluginManager {
@@ -46,7 +57,6 @@ impl PluginManager {
         Self {
             builtin_plugins,
             dynamic_plugins: Vec::new(),
-            _libraries: Vec::new(),
         }
     }
 
@@ -57,7 +67,6 @@ impl PluginManager {
 
         let mut entries = tokio::fs::read_dir(plugin_dir).await?;
         let mut loaded_plugins = Vec::new();
-        let mut libraries = Vec::new();
 
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
@@ -72,8 +81,10 @@ impl PluginManager {
 
             match self.load_plugin_from_path(&path).await {
                 Ok((plugin, lib)) => {
-                    loaded_plugins.push(Arc::new(plugin));
-                    libraries.push(lib);
+                    loaded_plugins.push(Arc::new(LoadedPlugin {
+                        plugin,
+                        _library: lib,
+                    }));
                 }
                 Err(e) => {
                     eprintln!("Failed to load plugin {}: {}", path.display(), e);
@@ -82,7 +93,6 @@ impl PluginManager {
         }
 
         self.dynamic_plugins = loaded_plugins;
-        self._libraries = libraries;
         Ok(())
     }
 
@@ -122,12 +132,13 @@ impl PluginManager {
             tasks.spawn(async move { plugin.discover(&context).await.unwrap_or_default() });
         }
         for plugin in &self.dynamic_plugins {
-            if !plugin_dependencies_met(plugin.as_ref().as_ref()) {
+            if !plugin_dependencies_met(plugin.plugin()) {
                 continue;
             }
             let plugin = plugin.clone();
             let context = context.clone();
-            tasks.spawn(async move { plugin.discover(&context).await.unwrap_or_default() });
+            tasks
+                .spawn(async move { plugin.plugin().discover(&context).await.unwrap_or_default() });
         }
 
         while let Some(result) = tasks.join_next().await {
@@ -150,8 +161,8 @@ impl PluginManager {
             }
         }
         for plugin in &self.dynamic_plugins {
-            if plugin.can_handle(session_name, context).await {
-                return Some(plugin.as_ref().as_ref());
+            if plugin.plugin().can_handle(session_name, context).await {
+                return Some(plugin.plugin());
             }
         }
         None
@@ -209,6 +220,7 @@ impl PluginManager {
             plugins.push((plugin.name(), plugin.description(), plugin.priority()));
         }
         for plugin in &self.dynamic_plugins {
+            let plugin = plugin.plugin();
             plugins.push((plugin.name(), plugin.description(), plugin.priority()));
         }
         plugins.sort_by_key(|&(_, _, priority)| priority);
@@ -222,7 +234,7 @@ impl PluginManager {
             help_lines.extend(plugin.get_help_text());
         }
         for plugin in &self.dynamic_plugins {
-            help_lines.extend(plugin.get_help_text());
+            help_lines.extend(plugin.plugin().get_help_text());
         }
         help_lines
     }

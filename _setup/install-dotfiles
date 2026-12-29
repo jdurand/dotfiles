@@ -261,10 +261,10 @@ fish -c '
 '
 
 # Install custom tools
-# tmux-session-manager
-if [ -d "scripts/tmux-session-manager" ]; then
-  info "$(command -v tmux-session-manager >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') tmux-session-manager..."
-  cd scripts/tmux-session-manager && cargo install --path . && cd - || { echo "Failed to install tmux-session-manager"; exit 1; }
+# mux-session-manager (tmux-session-manager compatibility binary)
+if [ -d "tools/cli/mux" ]; then
+  info "$(command -v mux-session-manager >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') mux-session-manager..."
+  cd tools/cli/mux && cargo install --path . && cd - || { echo "Failed to install mux-session-manager"; exit 1; }
 fi
 
 # Check for +sketchybar option

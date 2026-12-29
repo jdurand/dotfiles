@@ -1,0 +1,48 @@
+[package]
+name = "mux-session-manager"
+version = "0.1.0"
+edition = "2021"
+authors = ["Jim Durand <hello@jdurand.com>"]
+description = "High-performance terminal multiplexer session manager"
+
+[[bin]]
+name = "mux-session-manager"
+path = "src/main.rs"
+
+[[bin]]
+name = "tmux-session-manager"
+path = "src/main.rs"
+
+[lib]
+name = "tmux_session_manager"
+
+[dependencies]
+tokio = { version = "1.0", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+clap = { version = "4.0", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5.0"
+libloading = "0.8"
+async-trait = "0.1"
+tempfile = "3.0"
+serde_yml = "0.0.12"
+ratatui = "0.29"
+crossterm = "0.28"
+nucleo-matcher = "0.3"
+unicode-width = "0.2"
+
+[dependencies.uuid]
+version = "1.0"
+features = ["v4", "serde"]
+
+[build-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

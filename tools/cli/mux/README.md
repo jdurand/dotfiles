@@ -22,8 +22,10 @@ Remote Rex rows appear from cache first, then refresh in the background. Preview
 | `Ctrl-n` | Create a new session |
 | `Ctrl-s` | Start an inactive project in the background |
 | `Ctrl-p` | Toggle preview |
-| `?` | Help |
+| `?` | Help. In search, `?` opens help and is not added to the query |
 | `Esc` | Close |
+
+The footer shows one row of shortcut chips. On a narrow terminal or popup it drops lower-priority chips instead of clipping them, and `? help` stays visible.
 
 `--no-popup` draws the picker in the current terminal. Without that flag, tmux opens the same picker in a popup.
 

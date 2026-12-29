@@ -3,6 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::core::session::SessionItem;
 use crate::picker::footer::fit_footer;
@@ -60,11 +61,7 @@ fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {} ", ctx.backend),
-            Style::default().fg(ctx.theme.muted),
-        ),
-        Span::styled(
-            format!("{} ", ctx.theme.name),
+            format!("using {} ", ctx.backend),
             Style::default().fg(ctx.theme.muted),
         ),
     ];
@@ -373,26 +370,47 @@ fn draw_preview(
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'_>) {
+    let width = area.width as usize;
+    let chips = fit_footer(width, ctx.icons);
+    let mut spans = Vec::new();
     if let Some(status) = &state.status {
-        frame.render_widget(
-            Paragraph::new(status.clone()).style(Style::default().fg(ctx.theme.warning)),
-            area,
-        );
-        return;
-    }
-    let chips = fit_footer(area.width as usize, ctx.icons);
-    let spans: Vec<_> = chips
-        .into_iter()
-        .map(|chip| {
-            Span::styled(
+        let help = chips.iter().find(|chip| chip.required);
+        let help_width = help.map(|chip| chip.text.width()).unwrap_or(0);
+        let status_budget = width.saturating_sub(help_width);
+        let mut shown = status.clone();
+        if shown.width() > status_budget {
+            shown = shown
+                .chars()
+                .take(status_budget.saturating_sub(1))
+                .collect::<String>()
+                + "…";
+        }
+        spans.push(Span::styled(
+            shown,
+            Style::default()
+                .fg(ctx.theme.warning)
+                .bg(ctx.theme.background),
+        ));
+        if let Some(help) = help {
+            spans.push(Span::styled(
+                help.text.clone(),
+                Style::default()
+                    .fg(ctx.theme.foreground)
+                    .bg(ctx.theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        for chip in chips {
+            spans.push(Span::styled(
                 chip.text,
                 Style::default()
                     .fg(ctx.theme.foreground)
                     .bg(ctx.theme.highlight)
                     .add_modifier(Modifier::BOLD),
-            )
-        })
-        .collect();
+            ));
+        }
+    }
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(ctx.theme.background)),
         area,
@@ -400,7 +418,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
-    let popup = centered(area, 62, 16);
+    let popup = centered(area, 62, 18);
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Block::default().style(Style::default().bg(ctx.theme.surface)),
@@ -413,14 +431,16 @@ fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
         (ctx.icons.new_session(), "^n", "create a new session"),
         (ctx.icons.start(), "^s", "start an inactive project"),
         (ctx.icons.preview(), "^p", "toggle preview"),
-        (ctx.icons.help(), "?", "close this help"),
+        (ctx.icons.help(), "?", "show every shortcut"),
         (ctx.icons.close(), "esc", "close the picker"),
+        ("", "^j/^k", "move selection"),
+        ("", "type", "filter; ? opens help and is not typed"),
     ];
     let mut lines = Vec::new();
     for (icon, key, label) in rows {
         lines.push(Line::from(vec![
             Span::styled(
-                format!(" {icon} {key:<5} "),
+                format!(" {icon} {key:<7} "),
                 Style::default()
                     .fg(ctx.theme.background)
                     .bg(ctx.theme.primary),

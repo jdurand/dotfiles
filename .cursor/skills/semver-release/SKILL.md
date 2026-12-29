@@ -28,7 +28,7 @@ Never pick a major bump. Major happens only when Jim sets `release-as` in `relea
 3. Squash-merge to `main` with the default commit message set to the PR title. release-please reads that commit.
 4. Do not bump `Cargo.toml` yourself. After merge, release-please opens or updates one rolling `chore(main): release mux X.Y.Z` PR.
 
-`tools/lib/update` is outside the release-please package path. A PR that only touches that library still needs a Conventional title or semver label, and the squash commit must also touch `tools/cli/mux` or include a `Release-As:` footer if release-please should pick it up. Prefer including a mux path (changelog note or comment) when the library change affects mux.
+`tools/lib/update` is outside the release-please package path. A PR that only touches that library still needs a Conventional title or semver label, and the squash commit must also change a file under `tools/cli/mux` if release-please should pick it up. A `Release-As:` footer alone does not help: release-please ignores commits that touch no files in the package path. Prefer a mux changelog note when the library change affects mux.
 
 ## Releases
 

@@ -168,7 +168,7 @@ The first release is pinned to `0.1.0` (`release-as` in `release-please-config.j
 
 PRs that touch `tools/cli/mux` or `tools/lib/update` need a `semver:minor` or `semver:patch` label, or a Conventional title (`feat(mux): …`, `fix(mux): …`). The `PR semver` workflow rewrites the title from the label. `semver:major` is rejected. Squash-merge with the default commit message set to the PR title, because release-please reads commits on `main`.
 
-release-please has no extra-paths option. The package path is `tools/cli/mux`, so a commit that only touches `tools/lib/update` does not open a release PR. Include a mux path in that squash commit, or add a `Release-As:` footer.
+release-please has no extra-paths option. The package path is `tools/cli/mux`, so a commit that only touches `tools/lib/update` does not open a release PR. The squash commit must also change a file under `tools/cli/mux`. A `Release-As:` footer alone is not enough, because release-please drops commits that touch no files in the package path before it reads footers.
 
 Repo settings Jim must turn on:
 

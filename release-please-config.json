@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    "tools/cli/mux": {
+      "release-type": "rust",
+      "component": "mux",
+      "package-name": "mux-session-manager",
+      "include-component-in-tag": true,
+      "include-v-in-tag": true,
+      "changelog-path": "CHANGELOG.md",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": false,
+      "release-as": "0.1.0",
+      "draft": true,
+      "force-tag-creation": true,
+      "pull-request-title-pattern": "chore(main): release mux ${version}",
+      "changelog-sections": [
+        { "type": "feat", "section": "Features" },
+        { "type": "fix", "section": "Bug Fixes" },
+        { "type": "perf", "section": "Performance Improvements" },
+        { "type": "revert", "section": "Reverts" },
+        { "type": "docs", "section": "Documentation" },
+        { "type": "refactor", "section": "Code Refactoring" },
+        { "type": "chore", "section": "Miscellaneous Chores" },
+        { "type": "ci", "section": "Continuous Integration" },
+        { "type": "build", "section": "Build System" },
+        { "type": "test", "section": "Tests" }
+      ]
+    }
+  }
+}

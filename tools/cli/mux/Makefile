@@ -1,6 +1,6 @@
 # Makefile for mux-session-manager
 
-.PHONY: build build-release clean install uninstall test doctor info watch dev help
+.PHONY: build build-release clean install uninstall test doctor info watch dev check format run plugin-template build-plugins release help
 
 # Default target
 build: build-release
@@ -162,6 +162,13 @@ build-plugins:
 	done
 	@echo "✓ Plugins built in plugins/*/target/release/"
 
+# Manual release fallback. Prefer merging the release-please PR.
+#   make release VERSION=0.2.0
+#   make release BUMP=minor
+#   make release                 # tag only when Cargo.toml is already bumped
+release:
+	VERSION="$(VERSION)" BUMP="$(BUMP)" ALLOW_MAJOR="$(ALLOW_MAJOR)" DRY_RUN="$(DRY_RUN)" NO_PUSH="$(NO_PUSH)" ALLOW_NON_MAIN="$(ALLOW_NON_MAIN)" SKIP_CHECKS="$(SKIP_CHECKS)" ./scripts/release.sh
+
 # Help message
 help:
 	@echo "mux-session-manager Rust Build System"
@@ -182,6 +189,7 @@ help:
 	@echo "  run            - Build and run the session manager"
 	@echo "  plugin-template - Create example dynamic plugin template"
 	@echo "  build-plugins  - Build all dynamic plugins"
+	@echo "  release        - Manual mux release (VERSION= or BUMP=; see README)"
 	@echo "  help           - Show this help message"
 	@echo ""
 	@echo "Quick start:"

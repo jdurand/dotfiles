@@ -1,5 +1,10 @@
 # Changelog
 
+All notable changes to mux are recorded here. release-please writes each
+released version from Conventional Commits on `main`. Headings look like
+`## [0.1.0](compare-url) (YYYY-MM-DD)` or `## 0.1.0 (YYYY-MM-DD)` for the
+first release.
+
 ## [0.1.0] - 2026-12-28
 
 - Native streaming picker with fuzzy search, preview, and theme colors.

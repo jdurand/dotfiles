@@ -1,0 +1,58 @@
+# Opens and updates the rolling mux release PR. When that PR is merged,
+# release-please tags mux-vX.Y.Z and creates a draft GitHub Release. The tag is
+# pushed with GITHUB_TOKEN, so it does not start release-cli.yml on its own;
+# this workflow calls that reusable workflow with the new tag. The build
+# uploads assets to the draft, then publishes it so install and update never
+# see a release without the four archives and SHA256SUMS.
+#
+# Repo setting required: Settings → Actions → General →
+# "Allow GitHub Actions to create and approve pull requests".
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: Open or tag the mux release
+    runs-on: ubuntu-latest
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      release_created: ${{ steps.release.outputs['tools/cli/mux--release_created'] }}
+      tag_name: ${{ steps.release.outputs['tools/cli/mux--tag_name'] }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Refuse an automatic major bump before tagging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/cli/mux/scripts/guard-major-release.sh
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
+      - name: Refuse a tagged or newly opened major bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs['tools/cli/mux--tag_name'] }}
+        run: tools/cli/mux/scripts/guard-major-release.sh
+
+  build:
+    name: Build and attach mux binaries
+    needs: release-please
+    if: ${{ needs.release-please.outputs.releases_created == 'true' || needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-cli.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}

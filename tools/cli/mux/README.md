@@ -2,7 +2,7 @@
 
 High-performance tmux and Rex session manager with a hybrid plugin system combining built-in plugins (for speed) with dynamic plugin loading (for extensibility).
 
-The project lives at `tools/cli/mux`. `mux-session-manager` is the current command. `tmux-session-manager` remains a compatibility command for existing tmux bindings.
+The project lives at `tools/cli/mux`. `mux-session-manager` is the current command. `mux` is the short name, and `tmux-session-manager` remains a compatibility command for existing tmux bindings. Release install and self-update use the shared `cli-update` library at `tools/lib/update`.
 
 ## Picker
 
@@ -22,8 +22,10 @@ Remote Rex rows appear from cache first, then refresh in the background. Preview
 | `Ctrl-n` | Create a new session |
 | `Ctrl-s` | Start an inactive project in the background |
 | `Ctrl-p` | Toggle preview |
-| `?` | Help |
+| `?` | Help. In search, `?` opens help and is not added to the query |
 | `Esc` | Close |
+
+The footer shows one row of shortcut chips. On a narrow terminal or popup it drops lower-priority chips instead of clipping them, and `? help` stays visible.
 
 `--no-popup` draws the picker in the current terminal. Without that flag, tmux opens the same picker in a popup.
 
@@ -64,6 +66,53 @@ host; if no app is connected there, the picker reports that explicitly.
 - **Session Types**: Active sessions, Git worktrees, Tmuxinator configs, scratch sessions
 - **Native TUI**: Fuzzy search, in-process preview, and discoverable actions
 - **Cross-Platform**: Works inside tmux (popup or `--no-popup`) and in Rex floating panes
+
+## Install
+
+Pre-built binaries are published for macOS arm64, macOS x86_64, Linux x86_64, and Linux arm64. The public repo needs no GitHub token.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jdurand/dotfiles/main/tools/cli/mux/install-release.sh | sh
+# pin a version
+curl -fsSL https://raw.githubusercontent.com/jdurand/dotfiles/main/tools/cli/mux/install-release.sh | sh -s -- --version 0.1.0
+```
+
+The installer writes `mux-session-manager` to `~/.local/bin` (`PREFIX` overrides that directory), checks `SHA256SUMS` before unpacking, keeps the previous binary as `mux-session-manager.prev`, and replaces the file with a temp copy plus `mv`. It also links `mux` and `tmux-session-manager` to that binary.
+
+From a checkout:
+
+```bash
+# latest GitHub Release
+./install-release.sh
+
+# build this tree
+make install
+# or
+./install.sh
+```
+
+`make install` and `./install.sh` use the same swap as the release installer.
+
+## Upgrade
+
+```bash
+mux update --check    # print the running and latest versions
+mux update            # install the latest release over this binary
+tmux-session-manager update --check
+```
+
+`mux update --version 0.1.0` installs a specific release. `--force` reinstalls the version already running.
+
+After the picker closes, mux may print one line on stderr when a cached check found a newer release. The check itself never runs before the first frame. Set `MUX_NO_UPDATE_CHECK=1` to hide that notice.
+
+## Version
+
+```bash
+mux --version
+mux --info
+```
+
+`--version` comes from `Cargo.toml`. `--info` also prints the git hash, build time, and target recorded at compile time.
 
 ## Quick Start
 
@@ -107,9 +156,20 @@ make doctor         # Run health check
 make info           # Show session manager info
 make test           # Run test suite
 make clean          # Clean build artifacts
-make install        # Install to /usr/local/bin (requires sudo)
+make install        # Install to ~/.local/bin (PREFIX override)
 make watch          # Watch for changes and rebuild
 ```
+
+## Cutting a release
+
+Jim cuts the first release after review. From a commit whose `tools/cli/mux/Cargo.toml` version matches the tag:
+
+```bash
+git tag mux-v0.1.0
+git push origin mux-v0.1.0
+```
+
+The `Release CLI tools` workflow builds the four archives, writes `SHA256SUMS`, and publishes a GitHub Release whose notes come from `CHANGELOG.md`.
 
 ## Architecture
 

@@ -13,7 +13,8 @@ build-release:
 	cp target/release/mux-session-manager bin/mux-session-manager.new
 	mv -f bin/mux-session-manager.new bin/mux-session-manager
 	ln -sf mux-session-manager bin/tmux-session-manager
-	@echo "✓ Built: bin/mux-session-manager (tmux-session-manager compatibility link)"
+	ln -sf mux-session-manager bin/mux
+	@echo "✓ Built: bin/mux-session-manager (mux and tmux-session-manager links)"
 
 # Build in debug mode (faster compilation)
 build-debug:
@@ -23,6 +24,7 @@ build-debug:
 	cp target/debug/mux-session-manager bin/mux-session-manager.new
 	mv -f bin/mux-session-manager.new bin/mux-session-manager
 	ln -sf mux-session-manager bin/tmux-session-manager
+	ln -sf mux-session-manager bin/mux
 	@echo "✓ Built: bin/mux-session-manager (debug)"
 
 # Clean build artifacts
@@ -30,17 +32,17 @@ clean:
 	cargo clean
 	rm -rf bin/
 
-# Install to system (requires admin privileges)
-install: build-release
-	@echo "Installing mux-session-manager to /usr/local/bin..."
-	sudo cp bin/mux-session-manager /usr/local/bin/
-	sudo ln -sf mux-session-manager /usr/local/bin/tmux-session-manager
-	@echo "✓ Installed mux-session-manager and compatibility link"
+# Install to ~/.local/bin (PREFIX override). Uses the same atomic swap as the
+# release installer: keep <name>.prev, temp file, chmod, mv.
+install:
+	PREFIX="$${PREFIX:-$$HOME/.local/bin}" ./install.sh
 
-# Uninstall from system
+# Uninstall from PREFIX
 uninstall:
-	@echo "Removing mux-session-manager from /usr/local/bin..."
-	sudo rm -f /usr/local/bin/mux-session-manager /usr/local/bin/tmux-session-manager
+	@echo "Removing mux from $${PREFIX:-$$HOME/.local/bin}..."
+	rm -f "$${PREFIX:-$$HOME/.local/bin}/mux-session-manager" \
+	      "$${PREFIX:-$$HOME/.local/bin}/mux" \
+	      "$${PREFIX:-$$HOME/.local/bin}/tmux-session-manager"
 	@echo "✓ Uninstalled"
 
 # Run tests
@@ -58,7 +60,7 @@ info: build-release
 # Development: watch for changes and rebuild
 watch:
 	@command -v cargo-watch >/dev/null 2>&1 || (echo "Installing cargo-watch..." && cargo install cargo-watch)
-	cargo watch -x 'build --release' -s 'mkdir -p bin && cp target/release/mux-session-manager bin/ && ln -sf mux-session-manager bin/tmux-session-manager'
+	cargo watch -x 'build --release' -s 'mkdir -p bin && cp target/release/mux-session-manager bin/ && ln -sf mux-session-manager bin/tmux-session-manager && ln -sf mux-session-manager bin/mux'
 
 # Watch and run
 dev:
@@ -68,7 +70,8 @@ dev:
 # Check code formatting and linting
 check:
 	cargo fmt --check
-	cargo clippy -- -D warnings
+	cargo clippy --all-targets -- -D warnings
+	cargo clippy --manifest-path ../../lib/update/Cargo.toml --all-targets -- -D warnings
 
 # Format code
 format:
@@ -168,8 +171,8 @@ help:
 	@echo "  build          - Build optimized release version (default)"
 	@echo "  build-debug    - Build debug version (faster compilation)"
 	@echo "  clean          - Clean all build artifacts"
-	@echo "  install        - Install to /usr/local/bin (requires sudo)"
-	@echo "  uninstall      - Remove from /usr/local/bin"
+	@echo "  install        - Install to ~/.local/bin (PREFIX override)"
+	@echo "  uninstall      - Remove from ~/.local/bin (PREFIX override)"
 	@echo "  test           - Run test suite"
 	@echo "  doctor         - Run built-in health check"
 	@echo "  info           - Show session manager info"

@@ -165,6 +165,7 @@ pub async fn run(
 
     terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
     write_timing(started.elapsed().as_secs_f64() * 1000.0);
+    crate::update::schedule_notice_after_paint();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_input_thread(tx.clone());

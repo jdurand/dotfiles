@@ -6,6 +6,7 @@ mod config;
 mod core;
 mod picker;
 mod plugins;
+mod update;
 
 use config::Config;
 use core::{
@@ -16,8 +17,23 @@ use plugins::PluginManager;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let matches = Command::new("mux-session-manager")
-        .version("0.1.0")
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(parsed) = update::parse_update(&argv) {
+        match parsed {
+            Ok(update::UpdateCommand::Help) => {
+                println!("{}", update::help_text());
+                std::process::exit(0);
+            }
+            Ok(update::UpdateCommand::Run(req)) => std::process::exit(update::run_update(req)),
+            Err(msg) => {
+                eprintln!("{msg}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let matches = Command::new(update::invoked_name())
+        .version(env!("CARGO_PKG_VERSION"))
         .author("Jim Durand <hello@jdurand.com>")
         .about("High-performance tmux and Rex session manager")
         .arg(
@@ -79,16 +95,21 @@ async fn main() -> Result<()> {
         if let Err(e) = plugin_manager.load_dynamic_plugins(&plugin_dir).await {
             eprintln!("Warning: Failed to load dynamic plugins: {}", e);
         }
-        if matches.get_flag("doctor") {
-            return doctor_command(&plugin_manager, backend.as_ref()).await;
-        }
-        return info_command(&plugin_manager, backend.as_ref()).await;
+        let result = if matches.get_flag("doctor") {
+            doctor_command(&plugin_manager, backend.as_ref()).await
+        } else {
+            info_command(&plugin_manager, backend.as_ref()).await
+        };
+        update::print_cached_notice();
+        return result;
     }
 
     let force_no_popup = matches.get_flag("no-popup");
     if backend.kind() == core::backend::BackendKind::Tmux && backend.is_inside() && !force_no_popup
     {
-        return show_tmux_popup(&matches);
+        let result = show_tmux_popup(&matches);
+        update::print_cached_notice();
+        return result;
     }
 
     let mut plugin_manager = PluginManager::with_backend(backend.clone());
@@ -99,7 +120,9 @@ async fn main() -> Result<()> {
 
     let icons =
         picker::icons::Icons::resolve(config.ui_settings.icons, matches.get_flag("no-icons"));
-    picker::run(&mut config, Arc::new(plugin_manager), backend, icons).await
+    let result = picker::run(&mut config, Arc::new(plugin_manager), backend, icons).await;
+    update::print_pending_notice();
+    result
 }
 
 fn show_tmux_popup(matches: &clap::ArgMatches) -> Result<()> {
@@ -127,8 +150,13 @@ async fn doctor_command(
     plugin_manager: &PluginManager,
     backend: &dyn SessionBackend,
 ) -> Result<()> {
-    println!("mux-session-manager doctor ({})", backend.kind().as_str());
+    println!(
+        "{} doctor ({})",
+        update::invoked_name(),
+        backend.kind().as_str()
+    );
     println!("==========================");
+    println!("{}", update::version_line());
     println!();
 
     println!("Plugin Status:");
@@ -179,8 +207,24 @@ async fn doctor_command(
 }
 
 async fn info_command(plugin_manager: &PluginManager, backend: &dyn SessionBackend) -> Result<()> {
-    println!("mux-session-manager info ({})", backend.kind().as_str());
+    println!(
+        "{} info ({})",
+        update::invoked_name(),
+        backend.kind().as_str()
+    );
     println!("=========================");
+    println!();
+
+    println!("Build:");
+    println!("------");
+    println!("Version: {}", env!("CARGO_PKG_VERSION"));
+    println!("Git: {}", option_env!("GIT_HASH").unwrap_or("unknown"));
+    println!("Built: {}", option_env!("BUILD_TIME").unwrap_or("unknown"));
+    println!(
+        "Target: {}",
+        option_env!("TARGET").unwrap_or(std::env::consts::ARCH)
+    );
+    println!("Command: {}", update::invoked_name());
     println!();
 
     println!("Environment:");

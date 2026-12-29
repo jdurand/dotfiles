@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    // Recorded when a palette loads. The picker title no longer shows it.
+    #[allow(dead_code)]
     pub name: &'static str,
     pub background: Color,
     pub surface: Color,

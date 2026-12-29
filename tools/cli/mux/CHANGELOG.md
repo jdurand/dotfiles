@@ -5,7 +5,7 @@ released version from Conventional Commits on `main`. Headings look like
 `## [0.1.0](compare-url) (YYYY-MM-DD)` or `## 0.1.0 (YYYY-MM-DD)` for the
 first release.
 
-The first release is pinned to 0.1.0 and includes:
+## [0.1.0] - 2026-12-28
 
 - Native streaming picker with fuzzy search, preview, and theme colors.
 - `mux`, `mux-session-manager`, and `tmux-session-manager` commands.

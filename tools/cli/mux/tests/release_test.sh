@@ -30,10 +30,33 @@ cp "$SRC_ROOT/tools/cli/mux/Makefile" "$WORK/tools/cli/mux/Makefile"
 cp "$SRC_ROOT/tools/cli/mux/CHANGELOG.md" "$WORK/tools/cli/mux/CHANGELOG.md"
 cp "$SRC_ROOT/tools/cli/mux/Cargo.toml" "$WORK/tools/cli/mux/Cargo.toml"
 cp "$SRC_ROOT/tools/cli/mux/Cargo.lock" "$WORK/tools/cli/mux/Cargo.lock"
+cp "$SRC_ROOT/.release-please-manifest.json" "$WORK/.release-please-manifest.json"
+cp "$SRC_ROOT/release-please-config.json" "$WORK/release-please-config.json"
 chmod +x "$WORK/tools/cli/mux/scripts/release.sh"
 
+# Pin the fixture so later real releases do not break the fixed 0.2.0 cases.
+python3 - "$WORK/tools/cli/mux/Cargo.toml" "$WORK/tools/cli/mux/Cargo.lock" <<'PY'
+import pathlib, re, sys
+toml, lock = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+toml.write_text(re.sub(r'(?m)^version = "[^"]+"', 'version = "0.1.0"', toml.read_text(), count=1))
+text = lock.read_text()
+parts = text.split("[[package]]")
+out = [parts[0]]
+for block in parts[1:]:
+    if 'name = "mux-session-manager"' in block:
+        block = re.sub(r'(?m)^version = "[^"]+"', 'version = "0.1.0"', block, count=1)
+    out.append(block)
+lock.write_text("[[package]]".join(out))
+PY
+git -C "$WORK" tag -l 'mux-v*' | while read -r tag; do
+  [ -n "$tag" ] && git -C "$WORK" tag -d "$tag" >/dev/null
+done
+git -C "$REMOTE" tag -l 'mux-v*' | while read -r tag; do
+  [ -n "$tag" ] && git -C "$REMOTE" tag -d "$tag" >/dev/null
+done
+
 git -C "$WORK" checkout -B main >/dev/null
-git -C "$WORK" add tools/cli/mux/scripts/release.sh tools/cli/mux/Makefile tools/cli/mux/CHANGELOG.md
+git -C "$WORK" add tools/cli/mux/scripts/release.sh tools/cli/mux/Makefile tools/cli/mux/CHANGELOG.md tools/cli/mux/Cargo.toml tools/cli/mux/Cargo.lock .release-please-manifest.json release-please-config.json
 if ! git -C "$WORK" diff --cached --quiet; then
   git -C "$WORK" commit -m "test: overlay release helper" >/dev/null
 fi
@@ -96,6 +119,10 @@ raise SystemExit(0 if ok else 1)
 PY
 grep -Eq '^## \[0\.2\.0\]' "$WORK/tools/cli/mux/CHANGELOG.md" || fail "changelog missing 0.2.0 heading"
 git -C "$WORK" log -1 --pretty=%s | grep -qx 'mux: release v0.2.0' || fail "commit message mismatch"
+python3 - "$WORK/.release-please-manifest.json" <<'PY' || fail "manifest not updated to 0.2.0"
+import json, sys
+raise SystemExit(0 if json.load(open(sys.argv[1])).get("tools/cli/mux") == "0.2.0" else 1)
+PY
 git -C "$WORK" rev-parse -q --verify refs/tags/mux-v0.2.0 >/dev/null || fail "local tag mux-v0.2.0 missing"
 if git -C "$REMOTE" rev-parse -q --verify refs/tags/mux-v0.2.0 >/dev/null; then
   fail "NO_PUSH=1 should not push the tag"
@@ -134,8 +161,12 @@ NO_PUSH=1 run_release >/tmp/mux-release-tagonly.out 2>&1 || {
 }
 grep -q "tagging only" /tmp/mux-release-tagonly.out || fail "tag-only message missing"
 git -C "$WORK" rev-parse -q --verify refs/tags/mux-v0.3.0 >/dev/null || fail "tag-only did not create mux-v0.3.0"
-git -C "$WORK" log -1 --pretty=%s | grep -qx 'chore(main): release mux 0.3.0' || fail "tag-only should not create a new commit"
-pass "already-bumped Cargo.toml tagged without a version commit"
+grep -q 'version = "0.3.0"' "$WORK/tools/cli/mux/Cargo.toml" || fail "tag-only changed Cargo.toml"
+python3 - "$WORK/.release-please-manifest.json" <<'PY' || fail "tag-only did not sync the release-please manifest"
+import json, sys
+raise SystemExit(0 if json.load(open(sys.argv[1])).get("tools/cli/mux") == "0.3.0" else 1)
+PY
+pass "already-bumped Cargo.toml tagged and manifest synced"
 
 # DRY_RUN restores files
 VERSION=0.3.1 DRY_RUN=1 run_release >/tmp/mux-release-dry.out 2>&1 || {

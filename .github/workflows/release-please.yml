@@ -1,7 +1,9 @@
 # Opens and updates the rolling mux release PR. When that PR is merged,
-# release-please tags mux-vX.Y.Z and creates the GitHub Release. The tag is
+# release-please tags mux-vX.Y.Z and creates a draft GitHub Release. The tag is
 # pushed with GITHUB_TOKEN, so it does not start release-cli.yml on its own;
-# this workflow calls that reusable workflow with the new tag.
+# this workflow calls that reusable workflow with the new tag. The build
+# uploads assets to the draft, then publishes it so install and update never
+# see a release without the four archives and SHA256SUMS.
 #
 # Repo setting required: Settings → Actions → General →
 # "Allow GitHub Actions to create and approve pull requests".
@@ -32,6 +34,11 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
+      - uses: actions/checkout@v4
+      - name: Refuse an automatic major bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/cli/mux/scripts/guard-major-release.sh
 
   build:
     name: Build and attach mux binaries

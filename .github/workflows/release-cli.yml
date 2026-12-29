@@ -183,7 +183,13 @@ jobs:
           name: mux ${{ needs.verify.outputs.version }}
           body_path: release-notes.md
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+          draft: true
           files: |
             mux-v*.tar.gz
             SHA256SUMS
           fail_on_unmatched_files: true
+      - name: Publish release after assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false

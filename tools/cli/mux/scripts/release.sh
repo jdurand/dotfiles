@@ -16,6 +16,8 @@ REPO="$(cd "$ROOT/../../.." && pwd)"
 MANIFEST="$ROOT/Cargo.toml"
 LOCKFILE="$ROOT/Cargo.lock"
 CHANGELOG="$ROOT/CHANGELOG.md"
+RP_MANIFEST="$REPO/.release-please-manifest.json"
+RP_CONFIG="$REPO/release-please-config.json"
 UPDATE_CRATE="$REPO/tools/lib/update"
 TAG_PREFIX="mux-v"
 REMOTE="${RELEASE_REMOTE:-origin}"
@@ -35,14 +37,20 @@ is_semver() {
   printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 }
 
-# Print major minor patch for a plain x.y.z version. Prerelease is rejected
-# for make release; release-please owns prereleases if they are ever used.
+is_plain_version() {
+  printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+require_plain_version() {
+  local v="$1" label="$2"
+  is_plain_version "$v" || die "$label must be a plain X.Y.Z version, got $v"
+}
+
+# Print major minor patch for a plain x.y.z version. Call require_plain_version
+# in the main shell first: die inside this command substitution would not stop
+# the caller.
 split_ver() {
   local v="$1"
-  is_semver "$v" || die "invalid semver: $v"
-  case "$v" in
-    *-*) die "make release expects a plain X.Y.Z version, got $v" ;;
-  esac
   printf '%s %s %s\n' "${v%%.*}" "$(printf '%s' "$v" | cut -d. -f2)" "${v##*.}"
 }
 
@@ -84,8 +92,10 @@ cargo_version() {
 }
 
 latest_released() {
-  local tag
-  tag="$(git -C "$REPO" tag -l "${TAG_PREFIX}*" | sed "s/^${TAG_PREFIX}//" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+  local local_tags remote_tags tag
+  local_tags="$(git -C "$REPO" tag -l "${TAG_PREFIX}*" | sed "s/^${TAG_PREFIX}//" || true)"
+  remote_tags="$(git -C "$REPO" ls-remote --tags "$REMOTE" "refs/tags/${TAG_PREFIX}*" | awk '{print $2}' | sed 's#refs/tags/##' | sed "s/\\^{}//" | sed "s/^${TAG_PREFIX}//" || true)"
+  tag="$(printf '%s\n%s\n' "$local_tags" "$remote_tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
   printf '%s\n' "$tag"
 }
 
@@ -167,11 +177,11 @@ block += "\n"
 if re.search(r"(?m)^## \[Unreleased\]", text):
     text = re.sub(r"(?m)^## \[Unreleased\]\n*", "## [Unreleased]\n\n" + block, text, count=1)
 else:
-    if not text.startswith("# "):
-        text = "# Changelog\n\n" + text
-    parts = text.split("\n", 1)
-    rest = parts[1] if len(parts) > 1 else ""
-    text = parts[0] + "\n\n## [Unreleased]\n\n" + block + rest.lstrip("\n")
+    match = re.search(r"(?m)^## ", text)
+    if match:
+        text = text[: match.start()] + block + text[match.start() :]
+    else:
+        text = text.rstrip() + "\n\n" + block
 path.write_text(text)
 PY
 }
@@ -182,25 +192,48 @@ run_checks() {
     return
   fi
   info "running cargo test and clippy for mux and tools/lib/update"
-  (cd "$ROOT" && cargo test)
-  (cd "$ROOT" && cargo clippy --all-targets -- -D warnings)
-  (cd "$UPDATE_CRATE" && cargo test)
-  (cd "$UPDATE_CRATE" && cargo clippy --all-targets -- -D warnings)
+  (cd "$ROOT" && cargo test --locked)
+  (cd "$ROOT" && cargo clippy --locked --all-targets -- -D warnings)
+  (cd "$UPDATE_CRATE" && cargo test --locked)
+  (cd "$UPDATE_CRATE" && cargo clippy --locked --all-targets -- -D warnings)
 }
 
 restore_if_dry() {
   if [ "$DRY_RUN" = "1" ]; then
-    git -C "$REPO" checkout -- "$MANIFEST" "$LOCKFILE" "$CHANGELOG" >/dev/null 2>&1 || true
+    git -C "$REPO" checkout -- "$MANIFEST" "$LOCKFILE" "$CHANGELOG" "$RP_MANIFEST" "$RP_CONFIG" >/dev/null 2>&1 || true
   fi
+}
+
+sync_release_please() {
+  local ver="$1"
+  python3 - "$RP_MANIFEST" "$RP_CONFIG" "$ver" <<'PY'
+import json, pathlib, sys
+manifest_path, config_path, ver = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+manifest["tools/cli/mux"] = ver
+manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+if config_path.exists():
+    config = json.loads(config_path.read_text())
+    pkg = config.get("packages", {}).get("tools/cli/mux", {})
+    if pkg.get("release-as") == ver:
+        pkg.pop("release-as", None)
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
+PY
 }
 
 cd "$REPO"
 ensure_clean
 ensure_branch
+if [ "$DRY_RUN" = "1" ]; then
+  trap restore_if_dry EXIT
+fi
 
 current="$(cargo_version)"
 [ -n "$current" ] || die "could not read version from $MANIFEST"
-is_semver "$current" || die "Cargo.toml version is not valid semver: $current"
+require_plain_version "$current" "Cargo.toml version"
+if [ -n "$VERSION" ]; then
+  require_plain_version "$VERSION" "VERSION"
+fi
 
 released="$(latest_released)"
 already_bumped=0
@@ -242,7 +275,7 @@ else
   fi
 fi
 
-is_semver "$target" || die "invalid semver: $target"
+require_plain_version "$target" "target version"
 
 if [ "$already_bumped" -eq 0 ]; then
   if [ "$(cmp_ver "$target" "$current")" -le 0 ]; then
@@ -263,10 +296,13 @@ if [ -n "$released" ] && [ "$(cmp_ver "$target" "$released")" -le 0 ]; then
   die "new version $target is not greater than last release $released"
 fi
 
-read -r curM _ _ <<<"$(split_ver "$current")"
+released_major=0
+if [ -n "$released" ]; then
+  read -r released_major _ _ <<<"$(split_ver "$released")"
+fi
 read -r newM _ _ <<<"$(split_ver "$target")"
-if [ "$newM" -gt "$curM" ] && [ "$ALLOW_MAJOR" != "1" ]; then
-  die "major bump $current -> $target needs Jim's explicit decision; re-run with ALLOW_MAJOR=1"
+if [ "$newM" -gt "$released_major" ] && [ "$ALLOW_MAJOR" != "1" ]; then
+  die "major bump ${released:-0.0.0} -> $target needs Jim's explicit decision; re-run with ALLOW_MAJOR=1"
 fi
 
 info "current Cargo.toml version: $current"
@@ -275,27 +311,24 @@ info "tag: $tag"
 
 if [ "$already_bumped" -eq 1 ]; then
   info "Cargo.toml is already $target; tagging only"
-  changelog_has_version "$target" || info "warning: CHANGELOG.md has no heading for $target"
+  changelog_has_version "$target" || die "CHANGELOG.md has no heading for $target"
 else
   info "bumping Cargo.toml, Cargo.lock, and CHANGELOG.md"
   write_version "$target"
   refresh_lockfile
   write_changelog "$target"
 fi
+sync_release_please "$target"
 
 run_checks
 
 if [ "$DRY_RUN" = "1" ]; then
-  restore_if_dry
-  info "DRY_RUN=1: would commit 'mux: release v${target}', create annotated tag $tag, and push to $REMOTE"
-  if [ "$already_bumped" -eq 0 ]; then
-    info "DRY_RUN=1: restored Cargo.toml, Cargo.lock, and CHANGELOG.md"
-  fi
+  info "DRY_RUN=1: would commit the release files, create annotated tag $tag, and push to $REMOTE"
   exit 0
 fi
 
-if [ "$already_bumped" -eq 0 ]; then
-  git -C "$REPO" add "$MANIFEST" "$LOCKFILE" "$CHANGELOG"
+git -C "$REPO" add "$MANIFEST" "$LOCKFILE" "$CHANGELOG" "$RP_MANIFEST" "$RP_CONFIG"
+if ! git -C "$REPO" diff --cached --quiet; then
   git -C "$REPO" commit -m "mux: release v${target}"
 fi
 

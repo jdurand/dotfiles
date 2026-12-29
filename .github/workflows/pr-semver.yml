@@ -44,7 +44,11 @@ jobs:
           FILES: ${{ steps.files.outputs.files }}
         run: |
           set -euo pipefail
-          rewritten="$(tools/cli/mux/scripts/pr-semver.sh rewrite --title "$TITLE" --labels "$LABELS")"
+          if ! printf '%s\n' "$FILES" | grep -Eq '(^|,)(tools/cli/mux(/|$)|tools/lib/update(/|$))'; then
+            echo "skip: PR does not touch tools/cli/mux or tools/lib/update"
+            exit 0
+          fi
+          rewritten="$(tools/cli/mux/scripts/pr-semver.sh rewrite --title "$TITLE" --labels "$LABELS" --files "$FILES")"
           case ",$LABELS," in
             *,semver:minor,*|*,semver:patch,*)
               if printf '%s\n' "$FILES" | grep -Eq '(^|,)(tools/cli/mux(/|$)|tools/lib/update(/|$))'; then

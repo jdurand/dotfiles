@@ -86,9 +86,13 @@ fi
 
 [ -n "$TITLE" ] || die "missing --title"
 
-if [ "$MODE" = "check" ] && ! touches_mux; then
+if ! touches_mux; then
   echo "skip: PR does not touch tools/cli/mux or tools/lib/update"
   exit 0
+fi
+
+if printf '%s\n' "$TITLE" | grep -Eq '^[a-z]+(\([^)]+\))?!: '; then
+  die "breaking titles (type!:) are not allowed. Major bumps are Jim's manual decision (release-as or make release ALLOW_MAJOR=1)."
 fi
 
 if has_label "semver:major"; then

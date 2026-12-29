@@ -162,7 +162,7 @@ make watch          # Watch for changes and rebuild
 
 ## Cutting a release
 
-release-please is the normal path. After a squash merge to `main`, it opens or updates one rolling PR titled `chore(main): release mux X.Y.Z`. That PR bumps `tools/cli/mux/Cargo.toml`, refreshes `Cargo.lock`, and writes `CHANGELOG.md`. Merging it makes release-please create the `mux-vX.Y.Z` tag and the GitHub Release. `.github/workflows/release-please.yml` then calls the reusable `Release CLI tools` workflow, which builds the four archives and uploads them plus `SHA256SUMS`.
+release-please is the normal path. After a squash merge to `main`, it opens or updates one rolling PR titled `chore(main): release mux X.Y.Z`. That PR bumps `tools/cli/mux/Cargo.toml`, refreshes `Cargo.lock`, and writes `CHANGELOG.md`. Merging it makes release-please create the `mux-vX.Y.Z` tag and a draft GitHub Release. `.github/workflows/release-please.yml` then calls the reusable `Release CLI tools` workflow, which builds the four archives, uploads them plus `SHA256SUMS`, and publishes the draft. Install and `mux update` ignore drafts, so they never see a release before the assets exist.
 
 The first release is pinned to `0.1.0` (`release-as` in `release-please-config.json`, manifest baseline `0.0.0`). After `mux-v0.1.0` exists, remove the `release-as` line so later bumps follow Conventional Commits. Breaking changes before 1.0 bump minor (`bump-minor-pre-major`). Features stay minor (`bump-patch-for-minor-pre-major: false`). Major bumps never happen automatically: Jim sets `release-as` or uses the manual path below.
 
@@ -191,7 +191,7 @@ NO_PUSH=1 make release VERSION=0.2.0
 ALLOW_MAJOR=1 make release VERSION=1.0.0
 ```
 
-The helper refuses a dirty tree, a branch other than `main`, an invalid or non-increasing version, and a tag that already exists locally or on the remote. A major bump needs `ALLOW_MAJOR=1` and is Jim's decision. `DRY_RUN=1` does everything except commit, tag, and push. `NO_PUSH=1` commits and tags locally only.
+The helper refuses a dirty tree, a branch other than `main`, an invalid or non-increasing version, and a tag that already exists locally or on the remote. A major bump needs `ALLOW_MAJOR=1` and is Jim's decision, including when `Cargo.toml` was already bumped to the next major. The helper also updates `.release-please-manifest.json` so a later release-please run does not propose the same version again. `DRY_RUN=1` does everything except commit, tag, and push, and restores the files even if a check fails. `NO_PUSH=1` commits and tags locally only.
 
 ## Architecture
 

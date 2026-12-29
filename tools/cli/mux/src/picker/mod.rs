@@ -59,6 +59,7 @@ enum PickerEvent {
     },
     Preview {
         name: String,
+        generation: u64,
         view: PreviewView,
     },
     Context {
@@ -72,6 +73,8 @@ struct PickerRuntime<'a> {
     backend: &'a Arc<dyn SessionBackend>,
     context: &'a mut SessionContext,
     cache: &'a mut PreviewCache,
+    preview_inflight: &'a mut HashSet<String>,
+    preview_generation: &'a mut u64,
     tx: &'a mpsc::UnboundedSender<PickerEvent>,
     discovery: &'a mut DiscoveryHandle,
 }
@@ -133,8 +136,8 @@ pub async fn run(
     icons: Icons,
 ) -> Result<()> {
     enable_raw_mode()?;
-    execute!(std::io::stdout(), EnterAlternateScreen)?;
     let _guard = TerminalGuard;
+    execute!(std::io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
 
     let mut state = PickerState::new(config.preview_enabled);
@@ -151,6 +154,7 @@ pub async fn run(
     };
     let mut cache = PreviewCache::new();
     let mut preview_inflight = HashSet::new();
+    let mut preview_generation = 0u64;
     let started = Instant::now();
     let draw_ctx = DrawCtx {
         theme: &theme,
@@ -197,6 +201,8 @@ pub async fn run(
                                 backend: &backend,
                                 context: &mut context,
                                 cache: &mut cache,
+                                preview_inflight: &mut preview_inflight,
+                                preview_generation: &mut preview_generation,
                                 tx: &tx,
                                 discovery: &mut discovery,
                             },
@@ -247,16 +253,7 @@ pub async fn run(
                         sessions,
                     } => {
                         if generation == discovery.current() {
-                            let remotes: Vec<_> = state
-                                .items
-                                .iter()
-                                .filter(|item| item.name.contains(" (remote:"))
-                                .cloned()
-                                .collect();
-                            state.replace_sessions(sessions);
-                            if !remotes.is_empty() {
-                                state.merge_sessions(remotes);
-                            }
+                            state.replace_local_sessions(sessions);
                             schedule_preview(
                                 &state,
                                 &mut preview_deadline,
@@ -317,14 +314,20 @@ pub async fn run(
                             dirty = true;
                         }
                     }
-                    PickerEvent::Preview { name, view } => {
-                        preview_inflight.remove(&name);
-                        cache.insert(name.clone(), view.clone());
-                        if state.selected_item().map(|item| item.name.as_str())
-                            == Some(name.as_str())
-                        {
-                            preview_view = view;
-                            dirty = true;
+                    PickerEvent::Preview {
+                        name,
+                        generation,
+                        view,
+                    } => {
+                        if generation == preview_generation {
+                            preview_inflight.remove(&name);
+                            cache.insert(name.clone(), view.clone());
+                            if state.selected_item().map(|item| item.name.as_str())
+                                == Some(name.as_str())
+                            {
+                                preview_view = view;
+                                dirty = true;
+                            }
                         }
                     }
                 }
@@ -356,6 +359,7 @@ pub async fn run(
                                 backend.clone(),
                                 context.clone(),
                                 item.clone(),
+                                preview_generation,
                                 tx.clone(),
                             );
                             preview_view = loading_preview(&item);
@@ -603,6 +607,7 @@ fn spawn_preview(
     backend: Arc<dyn SessionBackend>,
     context: SessionContext,
     item: SessionItem,
+    generation: u64,
     tx: mpsc::UnboundedSender<PickerEvent>,
 ) {
     tokio::spawn(async move {
@@ -631,6 +636,7 @@ fn spawn_preview(
         let view = build_preview(&item, &raw, path, git, windows);
         let _ = tx.send(PickerEvent::Preview {
             name: item.name,
+            generation,
             view,
         });
     });
@@ -688,16 +694,8 @@ fn schedule_preview(
 async fn handle_key(
     key: KeyEvent,
     state: &mut PickerState,
-    runtime: PickerRuntime<'_>,
+    mut runtime: PickerRuntime<'_>,
 ) -> Result<bool> {
-    let PickerRuntime {
-        plugin_manager,
-        backend,
-        context,
-        cache,
-        tx,
-        discovery,
-    } = runtime;
     if state.help_visible {
         if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter) {
             state.help_visible = false;
@@ -707,31 +705,45 @@ async fn handle_key(
 
     match state.mode {
         InputMode::NewSession | InputMode::Rename => {
-            return handle_prompt_key(key, state, plugin_manager, backend, cache, tx, discovery)
-                .await;
+            return handle_prompt_key(key, state, runtime).await;
         }
-        InputMode::ConfirmKill => {
-            match key.code {
-                KeyCode::Enter => {
-                    if let Some(name) = state.pending_name.take() {
-                        if let Err(error) = plugin_manager.kill_session(&name, context).await {
-                            state.status = Some(format!("kill failed: {error}"));
-                        } else {
-                            cache.invalidate(&name);
-                            start_refresh(state, plugin_manager, backend, tx, discovery);
-                        }
+        _ => {}
+    }
+
+    let PickerRuntime {
+        plugin_manager,
+        backend,
+        context,
+        cache,
+        preview_inflight,
+        preview_generation,
+        tx,
+        discovery,
+    } = &mut runtime;
+    let plugin_manager = *plugin_manager;
+    let backend = *backend;
+    let tx = *tx;
+
+    if state.mode == InputMode::ConfirmKill {
+        match key.code {
+            KeyCode::Enter => {
+                if let Some(name) = state.pending_name.take() {
+                    if let Err(error) = plugin_manager.kill_session(&name, context).await {
+                        state.status = Some(format!("kill failed: {error}"));
+                    } else {
+                        invalidate_preview(&name, cache, preview_inflight, preview_generation);
+                        start_refresh(state, plugin_manager, backend, tx, discovery);
                     }
-                    state.mode = InputMode::Search;
                 }
-                KeyCode::Esc => {
-                    state.pending_name = None;
-                    state.mode = InputMode::Search;
-                }
-                _ => {}
+                state.mode = InputMode::Search;
             }
-            return Ok(false);
+            KeyCode::Esc => {
+                state.pending_name = None;
+                state.mode = InputMode::Search;
+            }
+            _ => {}
         }
-        InputMode::Search => {}
+        return Ok(false);
     }
 
     match key.code {
@@ -781,6 +793,7 @@ async fn handle_key(
                 match plugin_manager.start_session(&item.name, context).await {
                     Ok(()) => {
                         state.status = Some(format!("started {}", item.name));
+                        invalidate_preview(&item.name, cache, preview_inflight, preview_generation);
                         start_refresh(state, plugin_manager, backend, tx, discovery);
                     }
                     Err(error) => state.status = Some(format!("start failed: {error}")),
@@ -801,12 +814,18 @@ async fn handle_key(
 async fn handle_prompt_key(
     key: KeyEvent,
     state: &mut PickerState,
-    plugin_manager: &Arc<PluginManager>,
-    backend: &Arc<dyn SessionBackend>,
-    cache: &mut PreviewCache,
-    tx: &mpsc::UnboundedSender<PickerEvent>,
-    discovery: &mut DiscoveryHandle,
+    runtime: PickerRuntime<'_>,
 ) -> Result<bool> {
+    let PickerRuntime {
+        plugin_manager,
+        backend,
+        cache,
+        preview_inflight,
+        preview_generation,
+        tx,
+        discovery,
+        ..
+    } = runtime;
     match key.code {
         KeyCode::Esc => {
             state.mode = InputMode::Search;
@@ -829,7 +848,12 @@ async fn handle_prompt_key(
                             if let Err(error) = backend.rename_session(&old, &value).await {
                                 state.status = Some(format!("rename failed: {error}"));
                             } else {
-                                cache.invalidate(&old);
+                                invalidate_preview(
+                                    &old,
+                                    cache,
+                                    preview_inflight,
+                                    preview_generation,
+                                );
                                 start_refresh(state, plugin_manager, backend, tx, discovery);
                             }
                         }
@@ -849,6 +873,17 @@ async fn handle_prompt_key(
         _ => {}
     }
     Ok(false)
+}
+
+fn invalidate_preview(
+    name: &str,
+    cache: &mut PreviewCache,
+    preview_inflight: &mut HashSet<String>,
+    preview_generation: &mut u64,
+) {
+    cache.invalidate(name);
+    preview_inflight.remove(name);
+    *preview_generation = preview_generation.wrapping_add(1);
 }
 
 fn start_refresh(

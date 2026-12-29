@@ -406,7 +406,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(ctx.theme.background)),
+        Paragraph::new(Line::from(spans))
+            .style(Style::default().bg(ctx.theme.background))
+            .wrap(Wrap { trim: false }),
         area,
     );
 }

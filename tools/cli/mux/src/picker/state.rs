@@ -107,6 +107,20 @@ impl PickerState {
         self.restore_selection(selected_name);
     }
 
+    pub fn replace_local_sessions(&mut self, locals: Vec<SessionItem>) {
+        let mut next = locals;
+        for remote in self
+            .items
+            .iter()
+            .filter(|item| item.name.contains(" (remote:"))
+        {
+            if !next.iter().any(|item| item.name == remote.name) {
+                next.push(remote.clone());
+            }
+        }
+        self.replace_sessions(next);
+    }
+
     pub fn replace_remote_sessions(&mut self, remotes: Vec<SessionItem>) {
         let selected_name = self.selected_item().map(|item| item.name.clone());
         self.items.retain(|item| !item.name.contains(" (remote:"));
@@ -264,5 +278,23 @@ mod tests {
         let selected = state.selected_item().unwrap().name.clone();
         state.replace_remote_sessions(vec![item("api (remote:studio)", "active", 10, 1)]);
         assert_eq!(state.selected_item().unwrap().name, selected);
+    }
+
+    #[test]
+    fn local_refresh_keeps_a_selected_remote_session() {
+        let mut state = PickerState::new(true);
+        state.merge_sessions(vec![
+            item("dotfiles", "recent", 0, 3),
+            item("notes", "active", 10, 2),
+            item("api (remote:studio)", "active", 10, 1),
+        ]);
+        while state.selected_item().unwrap().name != "api (remote:studio)" {
+            state.move_selection(1);
+        }
+        state.replace_local_sessions(vec![
+            item("dotfiles", "recent", 0, 3),
+            item("notes", "active", 10, 2),
+        ]);
+        assert_eq!(state.selected_item().unwrap().name, "api (remote:studio)");
     }
 }

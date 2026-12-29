@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    "tools/cli/mux": {
+      "release-type": "rust",
+      "component": "mux",
+      "package-name": "mux-session-manager",
+      "include-component-in-tag": true,
+      "include-v-in-tag": true,
+      "changelog-path": "CHANGELOG.md",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": false,
+      "release-as": "0.1.0",
+      "pull-request-title-pattern": "chore(main): release mux ${version}"
+    }
+  }
+}

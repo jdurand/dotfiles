@@ -162,14 +162,36 @@ make watch          # Watch for changes and rebuild
 
 ## Cutting a release
 
-Jim cuts the first release after review. From a commit whose `tools/cli/mux/Cargo.toml` version matches the tag:
+release-please is the normal path. After a squash merge to `main`, it opens or updates one rolling PR titled `chore(main): release mux X.Y.Z`. That PR bumps `tools/cli/mux/Cargo.toml`, refreshes `Cargo.lock`, and writes `CHANGELOG.md`. Merging it makes release-please create the `mux-vX.Y.Z` tag and the GitHub Release. `.github/workflows/release-please.yml` then calls the reusable `Release CLI tools` workflow, which builds the four archives and uploads them plus `SHA256SUMS`.
+
+The first release is pinned to `0.1.0` (`release-as` in `release-please-config.json`, manifest baseline `0.0.0`). After `mux-v0.1.0` exists, remove the `release-as` line so later bumps follow Conventional Commits. Breaking changes before 1.0 bump minor (`bump-minor-pre-major`). Features stay minor (`bump-patch-for-minor-pre-major: false`). Major bumps never happen automatically: Jim sets `release-as` or uses the manual path below.
+
+PRs that touch `tools/cli/mux` or `tools/lib/update` need a `semver:minor` or `semver:patch` label, or a Conventional title (`feat(mux): …`, `fix(mux): …`). The `PR semver` workflow rewrites the title from the label. `semver:major` is rejected. Squash-merge with the default commit message set to the PR title, because release-please reads commits on `main`.
+
+release-please has no extra-paths option. The package path is `tools/cli/mux`, so a commit that only touches `tools/lib/update` does not open a release PR. Include a mux path in that squash commit, or add a `Release-As:` footer.
+
+Repo settings Jim must turn on:
+
+- Settings → Actions → General → Allow GitHub Actions to create and approve pull requests
+- Squash merge, default commit message = pull request title
+- Labels `semver:minor` and `semver:patch`
+
+`GITHUB_TOKEN` tags do not start other workflows. That is why release-please calls `release-cli.yml` directly. A tag Jim pushes with his own credentials still starts `release-cli.yml` on `push: tags: mux-v*`.
+
+### Manual fallback: `make release`
+
+Use this when release-please is unavailable. From a clean `main` checkout:
 
 ```bash
-git tag mux-v0.1.0
-git push origin mux-v0.1.0
+make release VERSION=0.2.0
+make release BUMP=minor          # or BUMP=patch
+make release                     # Cargo.toml already bumped: tag and push only
+DRY_RUN=1 make release BUMP=patch
+NO_PUSH=1 make release VERSION=0.2.0
+ALLOW_MAJOR=1 make release VERSION=1.0.0
 ```
 
-The `Release CLI tools` workflow builds the four archives, writes `SHA256SUMS`, and publishes a GitHub Release whose notes come from `CHANGELOG.md`.
+The helper refuses a dirty tree, a branch other than `main`, an invalid or non-increasing version, and a tag that already exists locally or on the remote. A major bump needs `ALLOW_MAJOR=1` and is Jim's decision. `DRY_RUN=1` does everything except commit, tag, and push. `NO_PUSH=1` commits and tags locally only.
 
 ## Architecture
 

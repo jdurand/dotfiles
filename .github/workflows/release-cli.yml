@@ -1,7 +1,10 @@
 # Per-tool GitHub Releases for crates under tools/cli.
 # Shared libraries such as cli-update live under tools/lib, not tools/cli.
-# Today this workflow publishes mux when a mux-v* tag is pushed. A later tool
-# can copy the same jobs and change TOOL, TAG_PREFIX, and MANIFEST.
+# Manual path: push a mux-v* tag (Jim's credentials) or workflow_dispatch.
+# Automated path: release-please.yml calls this workflow with the tag,
+# because a GITHUB_TOKEN tag push does not start another workflow.
+# release-please already created the GitHub Release; this workflow builds
+# the four archives and uploads them plus SHA256SUMS to that release.
 name: Release CLI tools
 
 on:
@@ -9,6 +12,12 @@ on:
     tags:
       - "mux-v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. mux-v0.1.0)"
+        required: true
+        type: string
+  workflow_call:
     inputs:
       tag:
         description: "Release tag to build and publish (e.g. mux-v0.1.0)"
@@ -44,7 +53,9 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ -n "${INPUT_TAG}" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tag="$INPUT_TAG"
           else
             tag="$REF_NAME"
@@ -153,9 +164,12 @@ jobs:
             exit 1
           fi
           sha256sum "${files[@]}" > SHA256SUMS
+          # release-please writes "## [x.y.z](compare) (date)" and, for a first
+          # release with no previous tag, "## x.y.z (date)". Manual releases
+          # still use "## [x.y.z] - YYYY-MM-DD".
           awk -v ver="$VERSION" '
-            $0 ~ "^## \\[" ver "\\]" { capture = 1 }
-            capture && /^## / && $0 !~ "^## \\[" ver "\\]" { exit }
+            $0 ~ "^## \\[?" ver "(\\]| |$)" { capture = 1 }
+            capture && /^## / && $0 !~ "^## \\[?" ver "(\\]| |$)" { exit }
             capture { print }
           ' "$CHANGELOG" > release-notes.md
           if [ ! -s release-notes.md ]; then

@@ -1,0 +1,58 @@
+# Enforce Conventional PR titles for mux / cli-update changes so the squash
+# commit on main is what release-please reads.
+#
+# Uses pull_request (not pull_request_target): these are same-repo branches,
+# and pull_request_target would run with a write token against untrusted fork
+# code. Title edits need pull-requests: write.
+#
+# Repo settings:
+# - squash merge, default commit message = PR title
+# - labels: semver:minor, semver:patch (semver:major is rejected)
+name: PR semver
+
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, edited, labeled, unlabeled, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  semver:
+    name: Check mux semver title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect PR files
+        id: files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename' | paste -sd, -)"
+          printf 'files=%s\n' "$files" >> "$GITHUB_OUTPUT"
+      - name: Rewrite title from semver label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          FILES: ${{ steps.files.outputs.files }}
+        run: |
+          set -euo pipefail
+          rewritten="$(tools/cli/mux/scripts/pr-semver.sh rewrite --title "$TITLE" --labels "$LABELS")"
+          case ",$LABELS," in
+            *,semver:minor,*|*,semver:patch,*)
+              if printf '%s\n' "$FILES" | grep -Eq '(^|,)(tools/cli/mux(/|$)|tools/lib/update(/|$))'; then
+                if [ "$rewritten" != "$TITLE" ]; then
+                  gh pr edit "$PR" --title "$rewritten"
+                  TITLE="$rewritten"
+                fi
+              fi
+              ;;
+          esac
+          tools/cli/mux/scripts/pr-semver.sh check --title "$TITLE" --labels "$LABELS" --files "$FILES"

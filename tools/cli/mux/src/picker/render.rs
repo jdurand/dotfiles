@@ -5,6 +5,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::core::session::SessionItem;
+use crate::picker::footer::fit_footer;
 use crate::picker::icons::Icons;
 use crate::picker::preview::PreviewView;
 use crate::picker::state::{InputMode, PickerState};
@@ -379,36 +380,21 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
         );
         return;
     }
-    let chips = [
-        (ctx.icons.enter(), "enter", "switch"),
-        (ctx.icons.kill(), "^x", "kill"),
-        (ctx.icons.rename(), "^r", "rename"),
-        (ctx.icons.new_session(), "^n", "new"),
-        (ctx.icons.start(), "^s", "start"),
-        (ctx.icons.preview(), "^p", "preview"),
-        (ctx.icons.help(), "?", "help"),
-        (ctx.icons.close(), "esc", "close"),
-    ];
-    let mut spans = Vec::new();
-    for (icon, key, label) in chips {
-        spans.push(Span::styled(
-            format!(" {icon} {key} "),
-            Style::default()
-                .fg(ctx.theme.foreground)
-                .bg(ctx.theme.highlight)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(
-            format!(" {label}  "),
-            Style::default()
-                .fg(ctx.theme.muted)
-                .bg(ctx.theme.background),
-        ));
-    }
+    let chips = fit_footer(area.width as usize, ctx.icons);
+    let spans: Vec<_> = chips
+        .into_iter()
+        .map(|chip| {
+            Span::styled(
+                chip.text,
+                Style::default()
+                    .fg(ctx.theme.foreground)
+                    .bg(ctx.theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect();
     frame.render_widget(
-        Paragraph::new(Line::from(spans))
-            .style(Style::default().bg(ctx.theme.background))
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(ctx.theme.background)),
         area,
     );
 }

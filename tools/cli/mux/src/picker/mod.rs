@@ -1,3 +1,4 @@
+pub mod footer;
 pub mod icons;
 pub mod matcher;
 pub mod preview;

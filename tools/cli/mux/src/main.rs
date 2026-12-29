@@ -62,6 +62,12 @@ async fn main() -> Result<()> {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("rex-snapshot")
+                .long("rex-snapshot")
+                .help("JSON snapshot of local Rex sessions, captured on the client")
+                .value_name("JSON"),
+        )
+        .arg(
             Arg::new("no-icons")
                 .long("no-icons")
                 .help("Use ASCII fallbacks instead of Nerd Font icons")
@@ -84,13 +90,23 @@ async fn main() -> Result<()> {
         "rex" => Arc::new(
             RexClient::new()
                 .with_remotes(config.rex_remotes.clone())
-                .with_origin_server(config.rex_origin_server.clone()),
+                .with_origin_server(config.rex_origin_server.clone())
+                .with_snapshot(
+                    matches
+                        .get_one::<String>("rex-snapshot")
+                        .map(String::as_str),
+                ),
         ),
         "mock" => Arc::new(MockBackend::demo()),
         _ if RexClient::new().is_inside() => Arc::new(
             RexClient::new()
                 .with_remotes(config.rex_remotes.clone())
-                .with_origin_server(config.rex_origin_server.clone()),
+                .with_origin_server(config.rex_origin_server.clone())
+                .with_snapshot(
+                    matches
+                        .get_one::<String>("rex-snapshot")
+                        .map(String::as_str),
+                ),
         ),
         _ => Arc::new(TmuxClient::new()),
     };
@@ -104,7 +120,14 @@ async fn main() -> Result<()> {
         let result = if matches.get_flag("doctor") {
             doctor_command(&plugin_manager, backend.as_ref()).await
         } else {
-            info_command(&plugin_manager, backend.as_ref()).await
+            info_command(
+                &plugin_manager,
+                backend.as_ref(),
+                matches
+                    .get_one::<String>("rex-snapshot")
+                    .map(String::as_str),
+            )
+            .await
         };
         update::print_cached_notice();
         return result;
@@ -212,7 +235,11 @@ async fn doctor_command(
     Ok(())
 }
 
-async fn info_command(plugin_manager: &PluginManager, backend: &dyn SessionBackend) -> Result<()> {
+async fn info_command(
+    plugin_manager: &PluginManager,
+    backend: &dyn SessionBackend,
+    rex_snapshot: Option<&str>,
+) -> Result<()> {
     println!(
         "{} info ({})",
         update::invoked_name(),
@@ -249,6 +276,14 @@ async fn info_command(plugin_manager: &PluginManager, backend: &dyn SessionBacke
     println!("Current session: {}", current_session);
     println!("Working directory: {}", std::env::current_dir()?.display());
     println!();
+
+    if backend.kind() == core::backend::BackendKind::Rex {
+        let client = RexClient::new()
+            .with_remotes(Config::load().await?.rex_remotes)
+            .with_snapshot(rex_snapshot);
+        println!("{}", client.context_diagnostics().await);
+        println!();
+    }
 
     println!("Plugin loading:");
     println!("---------------");

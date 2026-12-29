@@ -33,44 +33,103 @@ rex.action{
 
 rex.bind("ctrl+alt+p", "toggle_previous_session")
 
-local function reachable_origin_server()
-  -- rex.exec runs on the machine that owns this config. From a remote
-  -- session that is still this host only when the same init.lua is loaded
-  -- there; mux also discovers origin on its own if this value is missing.
-  local home = rex.exec({ "rex", "home", "--json" }, { timeout = 1 })
-  if home and home.ok and home.stdout and home.stdout ~= "" then
-    local endpoint = home.stdout:match('"endpoint"%s*:%s*"([^"]+)"')
-      or home.stdout:match('"server"%s*:%s*"([^"]+)"')
-      or home.stdout:match('"home"%s*:%s*"([^"]+)"')
-    if endpoint and not endpoint:match("^unix:") then
-      return endpoint
-    end
-  end
+-- Last local session label seen while the focused session was on this Mac.
+-- Rex for Mac runs this file's actions on the Mac even when the focused
+-- session is remote, so rex.exec below talks to the Mac server.
+local last_local_session = nil
+local pick_result = nil
+local floating_tool_in_active_window
 
-  local whoami = rex.exec({ "rex", "whoami", "--json" }, {
-    timeout = 1,
-    env = { REX_SERVER = false },
-  })
-  if not (whoami and whoami.ok and whoami.stdout) then
-    return nil
-  end
-  local endpoint = whoami.stdout:match('"endpoint"%s*:%s*"([^"]+)"')
-  if not endpoint or endpoint:match("^unix:") or endpoint:match("^npipe:") then
-    return nil
-  end
-  local current = os.getenv("REX_SERVER")
-  if current and current == endpoint then
-    return nil
-  end
-  return endpoint
+local function json_escape(value)
+  return (value:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"))
 end
 
-local function session_manager_command()
-  local origin = reachable_origin_server()
-  if origin then
-    return { "/usr/bin/env", "MUX_REX_ORIGIN_SERVER=" .. origin, "mux-session-manager", "--no-popup" }
+local function local_rex(args)
+  return rex.exec(args, { timeout = 2, env = { REX_SERVER = false } })
+end
+
+local function local_snapshot(current_session_id)
+  local whoami = local_rex({ "rex", "whoami", "--json" })
+  local listed = local_rex({ "rex", "ls", "--json" })
+  if not (whoami and whoami.ok and listed and listed.ok) then
+    return nil
   end
-  return { "mux-session-manager", "--no-popup" }
+  local host_id = whoami.stdout:match('"host_id"%s*:%s*"([^"]+)"')
+  if not host_id then return nil end
+
+  local sessions = listed.stdout:match('"sessions"%s*:%s*(%b[])')
+  if not sessions then return nil end
+  if current_session_id and listed.stdout:find(current_session_id, 1, true) then
+    local label = listed.stdout:match('"session_id"%s*:%s*"' .. current_session_id .. '".-"label"%s*:%s*"([^"]*)"')
+      or listed.stdout:match('"label"%s*:%s*"([^"]*)".-"session_id"%s*:%s*"' .. current_session_id .. '"')
+    if label then last_local_session = label end
+  end
+
+  local previous = last_local_session and string.format(',"previous_session":"%s"', json_escape(last_local_session)) or ""
+  return string.format(
+    '{"host_id":"%s"%s,"sessions":%s}',
+    json_escape(host_id),
+    previous,
+    sessions
+  )
+end
+
+local function session_manager_command(ctx)
+  local snapshot = local_snapshot(ctx.session_id)
+  if not snapshot then
+    return { "mux-session-manager", "--no-popup" }
+  end
+  -- The picker runs on the session host, so the result file is written there.
+  -- rex.exec.session later reads it from that same host.
+  pick_result = string.format("/tmp/mux-rex-pick-%s.json", tostring(os.time()))
+  return {
+    "/usr/bin/env",
+    "MUX_REX_SNAPSHOT=" .. snapshot,
+    "MUX_REX_PICK_RESULT=" .. pick_result,
+    "mux-session-manager",
+    "--no-popup",
+    "--rex-snapshot",
+    snapshot,
+  }
+end
+
+local function mac_app_client()
+  local listed = local_rex({ "rex", "client", "ls", "--all", "--json" })
+  if not (listed and listed.ok and listed.stdout) then return nil end
+  -- Prefer the local app client. REX_CLIENT is unset in real Rex sessions.
+  return listed.stdout:match('"client_id"%s*:%s*"([^"]+)".-"kind"%s*:%s*"app"')
+    or listed.stdout:match('"kind"%s*:%s*"app".-"client_id"%s*:%s*"([^"]+)"')
+end
+
+local function apply_local_pick()
+  if not pick_result then return end
+  -- API calls from this action go to the focused session's server. When that
+  -- session is remote, the Mac switch has to be a local rex.exec instead.
+  local read = rex.exec.session({ "cat", pick_result }, { timeout = 2 })
+  pick_result = nil
+  if not (read and read.ok and read.output) then return end
+  local session_id = read.output:match('"session_id"%s*:%s*"([^"]+)"')
+  local action = read.output:match('"action"%s*:%s*"([^"]+)"')
+  if action ~= "local" or not session_id then return end
+  local payload = string.format('{"session_id":"%s"}', json_escape(session_id))
+  local client = mac_app_client()
+  if client then
+    local_rex({ "rex", "-C", client, "do", "session.select", "--args", payload })
+  else
+    local_rex({ "rex", "do", "session.select", "--args", payload })
+  end
+end
+
+local function wait_for_session_manager(ctx)
+  -- The picker runs on the session host. After it exits, read the result on
+  -- that host and, for a local choice, switch from this Mac action.
+  for _ = 1, 600 do
+    if not floating_tool_in_active_window(ctx, "rex-float-session-manager") then
+      apply_local_pick()
+      return
+    end
+    rex.exec({ "sleep", "0.2" }, { timeout = 1 })
+  end
 end
 
 local floating_tools = {
@@ -176,7 +235,7 @@ end
 local function new_floating_tool(ctx, tool, view)
   local options = { cwd = active_directory(ctx, view) }
   if tool.label == floating_tools.session_manager.label then
-    options.command = session_manager_command()
+    options.command = session_manager_command(ctx)
   elseif tool.command then
     options.command = tool.command
   elseif tool.label == floating_tools.assistant.label then

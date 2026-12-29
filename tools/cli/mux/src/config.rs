@@ -102,8 +102,11 @@ impl Config {
     }
 
     pub fn get_config_path() -> Result<PathBuf> {
+        // `$XDG_CONFIG_HOME` wins. Otherwise macOS uses
+        // `~/Library/Application Support` and Linux uses `~/.config`.
         let config_home = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .or_else(dirs::config_dir)
             .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
             .ok_or_else(|| anyhow::anyhow!("Could not find configuration directory"))?;
         Ok(config_home.join("tmux-session-manager").join("config.json"))
@@ -111,8 +114,11 @@ impl Config {
 
     fn legacy_config_path() -> Result<Option<PathBuf>> {
         let primary = Self::get_config_path()?;
-        let legacy =
-            dirs::config_dir().map(|dir| dir.join("tmux-session-manager").join("config.json"));
+        let legacy = dirs::home_dir().map(|home| {
+            home.join(".config")
+                .join("tmux-session-manager")
+                .join("config.json")
+        });
         Ok(legacy.filter(|path| path != &primary && path.exists()))
     }
 

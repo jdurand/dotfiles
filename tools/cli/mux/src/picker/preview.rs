@@ -120,11 +120,12 @@ fn extract_useful_lines(raw: &str) -> Vec<String> {
             continue;
         }
         kept.push(trimmed.to_string());
-        if kept.len() >= MAX_CAPTURE_LINES {
-            break;
-        }
     }
-    kept
+    if kept.len() > MAX_CAPTURE_LINES {
+        kept.split_off(kept.len() - MAX_CAPTURE_LINES)
+    } else {
+        kept
+    }
 }
 
 fn looks_like_picker_chrome(line: &str) -> bool {
@@ -226,6 +227,24 @@ mod tests {
         assert!(view.snapshot.iter().any(|line| line.contains("cargo test")));
         assert!(!view.snapshot.iter().any(|line| line.contains("windows)")));
         assert_eq!(view.windows, vec!["1: editor"]);
+    }
+
+    #[test]
+    fn preview_keeps_the_newest_useful_lines() {
+        let item = SessionItem::new(
+            "notes".into(),
+            "active".into(),
+            10,
+            SessionMetadata::new("active".into()).with_exists(true),
+        );
+        let raw = (1..=12)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let view = build_preview(&item, &raw, None, None, Vec::new());
+        assert_eq!(view.snapshot.first().map(String::as_str), Some("line 3"));
+        assert_eq!(view.snapshot.last().map(String::as_str), Some("line 12"));
+        assert_eq!(view.snapshot.len(), 10);
     }
 
     #[test]

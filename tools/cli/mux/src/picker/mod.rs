@@ -237,7 +237,15 @@ pub async fn run(
                         sessions,
                     } => {
                         if generation == discovery.current() {
+                            let before = preview_fingerprints(&state);
                             state.merge_sessions(sessions);
+                            invalidate_changed_previews(
+                                &before,
+                                &state,
+                                &mut cache,
+                                &mut preview_inflight,
+                                &mut preview_generations,
+                            );
                             schedule_preview(
                                 &state,
                                 &mut preview_deadline,
@@ -254,7 +262,15 @@ pub async fn run(
                         sessions,
                     } => {
                         if generation == discovery.current() {
+                            let before = preview_fingerprints(&state);
                             state.replace_local_sessions(sessions);
+                            invalidate_changed_previews(
+                                &before,
+                                &state,
+                                &mut cache,
+                                &mut preview_inflight,
+                                &mut preview_generations,
+                            );
                             schedule_preview(
                                 &state,
                                 &mut preview_deadline,
@@ -272,7 +288,15 @@ pub async fn run(
                     } => {
                         if generation == discovery.current() {
                             add_remote_context(&mut context, &sessions);
+                            let before = preview_fingerprints(&state);
                             state.merge_sessions(sessions);
+                            invalidate_changed_previews(
+                                &before,
+                                &state,
+                                &mut cache,
+                                &mut preview_inflight,
+                                &mut preview_generations,
+                            );
                             schedule_preview(
                                 &state,
                                 &mut preview_deadline,
@@ -290,7 +314,15 @@ pub async fn run(
                     } => {
                         if generation == discovery.current() {
                             add_remote_context(&mut context, &sessions);
+                            let before = preview_fingerprints(&state);
                             state.replace_remote_sessions(sessions);
+                            invalidate_changed_previews(
+                                &before,
+                                &state,
+                                &mut cache,
+                                &mut preview_inflight,
+                                &mut preview_generations,
+                            );
                             schedule_preview(
                                 &state,
                                 &mut preview_deadline,
@@ -884,6 +916,52 @@ async fn handle_prompt_key(
 
 fn preview_generation_for(preview_generations: &HashMap<String, u64>, name: &str) -> u64 {
     preview_generations.get(name).copied().unwrap_or(0)
+}
+
+fn preview_fingerprints(state: &PickerState) -> HashMap<String, PreviewFingerprint> {
+    state
+        .items
+        .iter()
+        .map(|item| (item.name.clone(), PreviewFingerprint::from(item)))
+        .collect()
+}
+
+fn invalidate_changed_previews(
+    before: &HashMap<String, PreviewFingerprint>,
+    state: &PickerState,
+    cache: &mut PreviewCache,
+    preview_inflight: &mut HashSet<String>,
+    preview_generations: &mut HashMap<String, u64>,
+) {
+    for item in &state.items {
+        let changed = before
+            .get(&item.name)
+            .is_some_and(|previous| previous != &PreviewFingerprint::from(item));
+        if changed {
+            invalidate_preview(&item.name, cache, preview_inflight, preview_generations);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreviewFingerprint {
+    plugin_name: String,
+    exists: bool,
+    is_active: bool,
+    is_current: bool,
+    path: Option<String>,
+}
+
+impl From<&SessionItem> for PreviewFingerprint {
+    fn from(item: &SessionItem) -> Self {
+        Self {
+            plugin_name: item.plugin_name.clone(),
+            exists: item.metadata.exists,
+            is_active: item.is_active,
+            is_current: item.is_current,
+            path: item.metadata.path.clone(),
+        }
+    }
 }
 
 fn invalidate_preview(

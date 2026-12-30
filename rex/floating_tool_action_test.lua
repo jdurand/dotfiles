@@ -70,6 +70,56 @@ rex = {
   invoke = function()
     return {}, nil
   end,
+  log = function() end,
+  json = {
+    decode = function(text)
+      if type(text) ~= "string" then return nil end
+      if text:find('"host_id"', 1, true) and not text:find('"sessions"', 1, true) then
+        return { host_id = "mac-host" }
+      end
+      if text:find('"sessions"', 1, true) then
+        return {
+          sessions = {
+            { session_id = "session:local-a", label = "dotfiles" },
+          },
+        }
+      end
+      if text:find('"hosts"', 1, true) then
+        return {
+          hosts = {
+            { host = { endpoints = { "ssh://remote-host" } } },
+          },
+        }
+      end
+      return nil
+    end,
+    encode = function(value)
+      return string.format('{"host_id":"%s"}', value.host_id or "")
+    end,
+  },
+  exec = setmetatable({
+    session = function()
+      return { ok = true, output = "/tmp/mux-rex-pick.test" }
+    end,
+    start = function(_, options)
+      assert(options and options.detach == true, "switch-back watcher must detach")
+      return {}, nil
+    end,
+  }, {
+    __call = function(_, argv)
+      local command = argv[2] or argv[1]
+      if command == "whoami" then
+        return { ok = true, stdout = '{"host_id":"mac-host"}' }
+      end
+      if command == "ls" then
+        return { ok = true, stdout = '{"sessions":[{"session_id":"session:local-a","label":"dotfiles"}]}' }
+      end
+      if command == "hosts" then
+        return { ok = true, stdout = '{"hosts":[{"host":{"endpoints":["ssh://remote-host"]}}]}' }
+      end
+      return { ok = true, stdout = "", output = "" }
+    end,
+  }),
 }
 
 dofile("rex/init.lua")
@@ -80,7 +130,7 @@ assert(toggle, "toggle_floating_tool was not registered")
 view_calls = 0
 block_calls = 0
 new_layers = 0
-toggle.run({ server = "remote", block_id = "block:tiled" }, { tool = "session_manager" })
+toggle.run({ server = "remote", block_id = "block:tiled", session_id = "session:remote-a" }, { tool = "session_manager" })
 assert(view_calls == 1, "remote open should read the session view once")
 assert(block_calls == 0, "remote open must not call block.process")
 assert(new_layers == 1, "remote open should create the floating layer")

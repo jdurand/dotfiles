@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::core::session::SessionItem;
 use crate::picker::matcher::rank_sessions;
+use crate::picker::update::UpdateUi;
 
 #[derive(Debug, Clone)]
 pub struct RankedMatch {
@@ -32,6 +33,7 @@ pub struct PickerState {
     pub prompt: String,
     pub pending_name: Option<String>,
     pub spinner_frame: usize,
+    pub update: UpdateUi,
     user_moved: bool,
 }
 
@@ -50,6 +52,7 @@ impl PickerState {
             prompt: String::new(),
             pending_name: None,
             spinner_frame: 0,
+            update: UpdateUi::new(),
             user_moved: false,
         }
     }

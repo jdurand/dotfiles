@@ -69,6 +69,12 @@ const HINTS: &[Hint] = &[
         required: false,
     },
     Hint {
+        key: "^u",
+        label: "update",
+        short: "upd",
+        required: false,
+    },
+    Hint {
         key: "?",
         label: "help",
         short: "help",
@@ -85,6 +91,7 @@ fn icon_for(icons: Icons, key: &str) -> &'static str {
         "^r" => icons.rename(),
         "esc" => icons.close(),
         "^s" => icons.start(),
+        "^u" => icons.update(),
         "?" => icons.help(),
         _ => "",
     }
@@ -191,7 +198,7 @@ mod tests {
         let keys: Vec<_> = chips.iter().map(|chip| chip.key).collect();
         assert_eq!(
             keys,
-            vec!["enter", "^p", "^n", "^x", "^r", "esc", "^s", "?"]
+            vec!["enter", "^p", "^n", "^x", "^r", "esc", "^s", "^u", "?"]
         );
         assert!(chips.iter().any(|chip| chip.text.contains("switch")));
         assert!(chips.iter().any(|chip| chip.text.contains("help")));

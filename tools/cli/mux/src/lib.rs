@@ -13,4 +13,5 @@ pub use picker::footer::fit_footer;
 pub use picker::icons::Icons;
 pub use picker::state::PickerState;
 pub use picker::theme::Theme;
+pub use picker::update::UpdateUi;
 pub use plugins::{PluginManager, SessionPlugin};

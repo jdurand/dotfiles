@@ -22,6 +22,7 @@ Remote Rex rows appear from cache first, then refresh in the background. Preview
 | `Ctrl-n` | Create a new session |
 | `Ctrl-s` | Start an inactive project in the background |
 | `Ctrl-p` | Toggle preview |
+| `Ctrl-u` | Check for a release, or install it when an update is already known |
 | `?` | Help. In search, `?` opens help and is not added to the query |
 | `Esc` | Close |
 
@@ -103,7 +104,7 @@ tmux-session-manager update --check
 
 `mux update --version 0.1.0` installs a specific release. `--force` reinstalls the version already running.
 
-After the picker closes, mux may print one line on stderr when a cached check found a newer release. The check itself never runs before the first frame. Set `MUX_NO_UPDATE_CHECK=1` to hide that notice.
+The picker reads a fresh update cache as it opens and, when that cache is missing or older than six hours, checks GitHub in the background after the first frame. A newer release shows `Update vX.Y.Z available — press ^u to update`. `Ctrl-u` checks immediately when no update is known, then installs on a second press. After the picker closes, mux may still print one line on stderr when a cached check found a newer release and the picker did not already show or install it. Set `MUX_NO_UPDATE_CHECK=1` to skip automatic checks and that notice. `Ctrl-u` and `mux update` still work.
 
 ## Version
 

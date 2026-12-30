@@ -71,6 +71,14 @@ fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<
             Style::default().fg(ctx.theme.secondary),
         ));
     }
+    if let Some(banner) = state.update.banner() {
+        title_spans.push(Span::styled(
+            format!("{banner} "),
+            Style::default()
+                .fg(ctx.theme.warning)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     let title = Line::from(title_spans);
 
     let line = match state.mode {
@@ -373,16 +381,22 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
     let width = area.width as usize;
     let chips = fit_footer(width, ctx.icons);
     let mut spans = Vec::new();
-    if let Some(status) = &state.status {
+    let spinner = ctx.icons.spinner(state.spinner_frame);
+    let update_status = state.update.status_text(spinner);
+    let status = update_status.as_deref().or(state.status.as_deref());
+    if let Some(status) = status {
         let help = chips.iter().find(|chip| chip.required);
         let help_width = help.map(|chip| chip.text.width()).unwrap_or(0);
         let status_budget = width.saturating_sub(help_width);
         let shown = truncate_to_width(status, status_budget);
+        let color = if state.update.transient_error && update_status.is_some() {
+            ctx.theme.error
+        } else {
+            ctx.theme.warning
+        };
         spans.push(Span::styled(
             shown,
-            Style::default()
-                .fg(ctx.theme.warning)
-                .bg(ctx.theme.background),
+            Style::default().fg(color).bg(ctx.theme.background),
         ));
         if let Some(help) = help {
             spans.push(Span::styled(
@@ -411,7 +425,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
-    let popup = centered(area, 62, 18);
+    let popup = centered(area, 62, 19);
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Block::default().style(Style::default().bg(ctx.theme.surface)),
@@ -424,6 +438,7 @@ fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
         (ctx.icons.new_session(), "^n", "create a new session"),
         (ctx.icons.start(), "^s", "start an inactive project"),
         (ctx.icons.preview(), "^p", "toggle preview"),
+        (ctx.icons.update(), "^u", "check for or install an update"),
         (ctx.icons.help(), "?", "show every shortcut"),
         (ctx.icons.close(), "esc", "close the picker"),
         ("", "^j/^k", "move selection"),

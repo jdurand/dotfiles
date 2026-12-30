@@ -95,7 +95,7 @@ rex = {
       exec_calls[#exec_calls + 1] = { argv = argv, opts = opts }
       return {
         ok = true,
-        stdout = '{"host_id":"mac-host","previous_session":"dotfiles","remote_host":"jdurand@192.168.1.177","sessions":[{"session_id":"session:local-a","label":"dotfiles"}]}\n',
+        stdout = '{"host_id":"mac-host","previous_session":"dotfiles","remote_host":"<remote-host>","sessions":[{"session_id":"session:local-a","label":"dotfiles"}]}\n',
       }
     end,
   }),
@@ -127,7 +127,7 @@ new_layers = {}
 exec_calls = {}
 start_calls = {}
 toggle.run({
-  server = "jdurand@192.168.1.177",
+  server = "<remote-host>",
   block_id = "block:tiled",
   session_id = "session:remote-a",
   client_id = "client:mac",
@@ -137,12 +137,12 @@ assert(block_calls == 0, "remote open must not call block.process")
 assert(#new_layers == 1, "remote open should create the floating layer")
 assert(#exec_calls == 1, "remote open should invoke mux rex-handoff snapshot once")
 local snap_argv = table.concat(exec_calls[1].argv, " ")
-assert(snap_argv:find("rex-handoff snapshot --remote-host jdurand@192.168.1.177 --previous-session dotfiles", 1, true), "unexpected snapshot argv: " .. snap_argv)
+assert(snap_argv:find("rex-handoff snapshot --remote-host <remote-host> --previous-session dotfiles", 1, true), "unexpected snapshot argv: " .. snap_argv)
 local env = new_layers[1].layout.options.env
 assert(env and env.MUX_REX_HANDOFF == "osc-title", "remote open should request osc-title handoff")
 assert(env.MUX_REX_SNAPSHOT and env.MUX_REX_SNAPSHOT:sub(-1) ~= "\n", "snapshot should be trimmed")
 assert(#start_calls == 1, "remote open should start one detached watcher")
 local watch_argv = table.concat(start_calls[1].argv, " ")
-assert(watch_argv:find("rex-handoff watch --server jdurand@192.168.1.177 --session session:remote-a --block block:picker-1 --layer layer:picker-1 --client client:mac", 1, true), "unexpected watch argv: " .. watch_argv)
+assert(watch_argv:find("rex-handoff watch --server <remote-host> --session session:remote-a --block block:picker-1 --layer layer:picker-1 --client client:mac", 1, true), "unexpected watch argv: " .. watch_argv)
 
 print("floating_tool_action_test ok")

@@ -137,8 +137,11 @@ def is_release_please_run(run: dict[str, Any]) -> bool:
     return name == WORKFLOW_NAME or path.endswith(WORKFLOW_FILE)
 
 
-def rerun_failed(run_id: int) -> None:
-    subprocess.run(["gh", "run", "rerun", str(run_id), "--failed"], check=True)
+def rerun_failed(repo: str, run_id: int) -> None:
+    subprocess.run(
+        ["gh", "run", "rerun", str(run_id), "--failed", "--repo", repo],
+        check=True,
+    )
 
 
 def sleep_seconds() -> int:
@@ -191,7 +194,7 @@ def retry_one_run(
         print(f"dry-run: would rerun {run_id} --failed")
     else:
         print(f"rerunning {run_id} with gh run rerun --failed")
-        rerun_failed(run_id)
+        rerun_failed(repo, run_id)
     return True
 
 

@@ -188,8 +188,8 @@ class FakeAPI:
     def list_latest_jobs(self, repo, run_id):
         return self.jobs
 
-    def rerun_failed(self, run_id):
-        self.reruns.append(run_id)
+    def rerun_failed(self, repo, run_id):
+        self.reruns.append((repo, run_id))
 
 
 def with_fake_api(fake, fn):
@@ -220,6 +220,20 @@ if not retried:
 if slept != [1800]:
     fail(f"expected default 1800s sleep, got {slept}")
 print("ok: eligible run waits 1800s then retries")
+
+slept = []
+fake = FakeAPI([run(), run()], [cancelled_job()])
+retried = with_fake_api(
+    fake,
+    lambda: mod.retry_one_run(
+        "owner/repo", 1001, dry_run=False, sleeper=lambda seconds: slept.append(seconds)
+    ),
+)
+if not retried:
+    fail("eligible cancelled run should rerun after wait")
+if fake.reruns != [("owner/repo", 1001)]:
+    fail(f"rerun should use the requested repo, got {fake.reruns}")
+print("ok: rerun uses the requested repository")
 
 slept = []
 fake = FakeAPI(

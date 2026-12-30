@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sanity-check release workflow runner labels, artifacts, and retry schedule."""
+"""Sanity-check release workflow runner labels, artifacts, and retry triggers."""
 
 from __future__ import annotations
 
@@ -70,14 +70,33 @@ on_block = retry.get("on") or retry.get(True)
 # PyYAML may parse the `on` key as boolean True.
 if on_block is None:
     fail("retry workflow missing on: block")
-cron = on_block["schedule"][0]["cron"]
-if cron != "0 */2 * * *":
-    fail(f"retry cron is {cron!r}")
-if "workflow_dispatch" not in on_block:
-    fail("retry workflow missing workflow_dispatch")
+if "schedule" in on_block:
+    fail("retry workflow must not use a schedule cron")
+workflow_run = on_block.get("workflow_run") or {}
+if workflow_run.get("workflows") != ["Release Please"]:
+    fail(f"retry workflow_run workflows: {workflow_run.get('workflows')}")
+if workflow_run.get("types") != ["completed"]:
+    fail(f"retry workflow_run types: {workflow_run.get('types')}")
+dispatch = on_block.get("workflow_dispatch") or {}
+if "run_id" not in (dispatch.get("inputs") or {}):
+    fail("retry workflow_dispatch missing optional run_id input")
 if retry["permissions"] != {"actions": "write", "contents": "read"}:
     fail(f"retry permissions {retry['permissions']}")
-if retry["jobs"]["retry"]["runs-on"] != "ubuntu-latest":
+concurrency = retry.get("concurrency") or {}
+group = concurrency.get("group", "")
+if "workflow_run.id" not in group or "inputs.run_id" not in group:
+    fail(f"retry concurrency group is {group!r}")
+job = retry["jobs"]["retry"]
+if job["runs-on"] != "ubuntu-latest":
     fail("retry job must run on ubuntu-latest")
+job_if = job.get("if", "")
+for needle in (
+    "workflow_dispatch",
+    "workflow_run.conclusion == 'failure'",
+    "workflow_run.conclusion == 'cancelled'",
+):
+    if needle not in job_if:
+        fail(f"retry job if missing {needle!r}: {job_if}")
+
 
 print("release workflow YAML checks passed")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Retry Release Please runs that were cancelled before a runner started.
+"""Retry a Release Please run that was cancelled before a runner started.
 
-Only runner-starved cancellations are retried. A job that actually failed,
-a run still inside the cooldown window, or a run that already used its
-attempt budget is left alone.
+Eligibility is checked immediately so a real build failure exits in seconds.
+An eligible run waits, then is retried only if it is still completed at the
+same attempt.
 """
 
 from __future__ import annotations
@@ -13,18 +13,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 WORKFLOW_FILE = "release-please.yml"
+WORKFLOW_NAME = "Release Please"
 LOOKBACK = timedelta(hours=24)
-COOLDOWN = timedelta(minutes=55)
 MAX_ATTEMPT = 6  # retry while run_attempt < 6 (at most 5 retries)
 RETRY_CONCLUSIONS = {"failure", "cancelled"}
-
-
-def parse_github_time(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+DEFAULT_SLEEP_SECONDS = 1800
 
 
 def job_never_got_runner(job: dict[str, Any]) -> bool:
@@ -39,13 +37,10 @@ def job_never_got_runner(job: dict[str, Any]) -> bool:
 def evaluate_retry(
     run: dict[str, Any],
     jobs: list[dict[str, Any]],
-    now: datetime,
     *,
-    cooldown: timedelta = COOLDOWN,
     max_attempt: int = MAX_ATTEMPT,
-    lookback: timedelta = LOOKBACK,
 ) -> tuple[bool, str]:
-    """Return (eligible, reason) for one completed workflow run."""
+    """Return (eligible, reason) for one workflow run."""
     run_id = run.get("id", "?")
     status = run.get("status")
     conclusion = run.get("conclusion")
@@ -55,26 +50,8 @@ def evaluate_retry(
         return False, f"run {run_id}: status is {status!r}, not completed"
     if conclusion not in RETRY_CONCLUSIONS:
         return False, f"run {run_id}: conclusion is {conclusion!r}, not failure or cancelled"
-
-    created_raw = run.get("created_at")
-    if not created_raw:
-        return False, f"run {run_id}: missing created_at"
-    created_at = parse_github_time(created_raw)
-    if now - created_at > lookback:
-        return False, f"run {run_id}: created more than {int(lookback.total_seconds() // 3600)} hours ago"
-
     if attempt >= max_attempt:
         return False, f"run {run_id}: run_attempt {attempt} is not < {max_attempt}"
-
-    updated_raw = run.get("updated_at") or run.get("run_started_at")
-    if not updated_raw:
-        return False, f"run {run_id}: missing updated_at"
-    updated_at = parse_github_time(updated_raw)
-    age = now - updated_at
-    if age < cooldown:
-        waited = int(age.total_seconds() // 60)
-        need = int(cooldown.total_seconds() // 60)
-        return False, f"run {run_id}: cooldown ({waited}m elapsed, need {need}m)"
 
     failed = [job.get("name", "?") for job in jobs if job.get("conclusion") == "failure"]
     if failed:
@@ -91,8 +68,37 @@ def evaluate_retry(
     return True, f"run {run_id}: retry cancelled jobs with no runner ({', '.join(starved)})"
 
 
+def still_same_completed_attempt(
+    original: dict[str, Any], current: dict[str, Any]
+) -> tuple[bool, str]:
+    """After the wait, require the same completed attempt Jim has not re-run."""
+    run_id = current.get("id", original.get("id", "?"))
+    if current.get("status") != "completed":
+        return False, (
+            f"run {run_id}: no longer completed after wait "
+            f"(status is {current.get('status')!r})"
+        )
+    original_attempt = int(original.get("run_attempt") or 0)
+    current_attempt = int(current.get("run_attempt") or 0)
+    if current_attempt != original_attempt:
+        return False, (
+            f"run {run_id}: run_attempt changed from {original_attempt} "
+            f"to {current_attempt} during wait"
+        )
+    return True, f"run {run_id}: still completed at attempt {current_attempt}"
+
+
+def gh_api_json(path: str) -> Any:
+    result = subprocess.run(
+        ["gh", "api", path],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
+
+
 def gh_api_items(path: str, key: str) -> list[dict[str, Any]]:
-    """Fetch a paginated GitHub list endpoint and return objects under key."""
     result = subprocess.run(
         ["gh", "api", "--paginate", path, "--jq", f".{key}[]"],
         check=True,
@@ -107,11 +113,8 @@ def gh_api_items(path: str, key: str) -> list[dict[str, Any]]:
     return items
 
 
-def list_recent_runs(repo: str) -> list[dict[str, Any]]:
-    return gh_api_items(
-        f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?per_page=50",
-        "workflow_runs",
-    )
+def get_run(repo: str, run_id: int) -> dict[str, Any]:
+    return gh_api_json(f"repos/{repo}/actions/runs/{run_id}")
 
 
 def list_latest_jobs(repo: str, run_id: int) -> list[dict[str, Any]]:
@@ -121,40 +124,94 @@ def list_latest_jobs(repo: str, run_id: int) -> list[dict[str, Any]]:
     )
 
 
+def list_recent_runs(repo: str) -> list[dict[str, Any]]:
+    return gh_api_items(
+        f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?per_page=50",
+        "workflow_runs",
+    )
+
+
+def is_release_please_run(run: dict[str, Any]) -> bool:
+    name = run.get("name") or ""
+    path = run.get("path") or ""
+    return name == WORKFLOW_NAME or path.endswith(WORKFLOW_FILE)
+
+
 def rerun_failed(run_id: int) -> None:
     subprocess.run(["gh", "run", "rerun", str(run_id), "--failed"], check=True)
 
 
-def retry_recent_runs(repo: str, now: datetime | None = None, dry_run: bool = False) -> int:
-    now = now or datetime.now(timezone.utc)
-    retried = 0
-    runs = list_recent_runs(repo)
-    if not runs:
-        print("no Release Please runs found")
-        return 0
+def sleep_seconds() -> int:
+    raw = os.environ.get("RETRY_SLEEP_SECONDS", str(DEFAULT_SLEEP_SECONDS))
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"RETRY_SLEEP_SECONDS must be an integer, got {raw!r}") from exc
+    if value < 0:
+        raise SystemExit("RETRY_SLEEP_SECONDS must be >= 0")
+    return value
 
-    for run in runs:
-        run_id = run.get("id")
+
+def retry_one_run(
+    repo: str,
+    run_id: int,
+    *,
+    dry_run: bool = False,
+    sleeper=time.sleep,
+) -> bool:
+    run = get_run(repo, run_id)
+    if not is_release_please_run(run):
+        print(f"skip run {run_id}: not a {WORKFLOW_NAME} run")
+        return False
+
+    jobs = list_latest_jobs(repo, run_id)
+    eligible, reason = evaluate_retry(run, jobs)
+    print(reason)
+    if not eligible:
+        return False
+
+    wait = sleep_seconds()
+    print(f"run {run_id}: eligible; waiting {wait}s before re-check")
+    if wait:
+        sleeper(wait)
+
+    current = get_run(repo, run_id)
+    same, same_reason = still_same_completed_attempt(run, current)
+    print(same_reason)
+    if not same:
+        return False
+
+    jobs = list_latest_jobs(repo, run_id)
+    eligible, reason = evaluate_retry(current, jobs)
+    print(reason)
+    if not eligible:
+        return False
+
+    if dry_run:
+        print(f"dry-run: would rerun {run_id} --failed")
+    else:
+        print(f"rerunning {run_id} with gh run rerun --failed")
+        rerun_failed(run_id)
+    return True
+
+
+def retry_recent_runs(repo: str, *, dry_run: bool = False, sleeper=time.sleep) -> int:
+    now = datetime.now(timezone.utc)
+    retried = 0
+    for run in list_recent_runs(repo):
         created_raw = run.get("created_at")
-        if created_raw and now - parse_github_time(created_raw) > LOOKBACK:
-            continue
+        if created_raw:
+            created_at = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            if now - created_at > LOOKBACK:
+                continue
         if run.get("status") != "completed" or run.get("conclusion") not in RETRY_CONCLUSIONS:
             print(
-                f"skip run {run_id}: status={run.get('status')} conclusion={run.get('conclusion')}"
+                f"skip run {run.get('id')}: status={run.get('status')} "
+                f"conclusion={run.get('conclusion')}"
             )
             continue
-
-        jobs = list_latest_jobs(repo, int(run_id))
-        eligible, reason = evaluate_retry(run, jobs, now)
-        print(reason)
-        if not eligible:
-            continue
-        if dry_run:
-            print(f"dry-run: would rerun {run_id} --failed")
-        else:
-            print(f"rerunning {run_id} with gh run rerun --failed")
-            rerun_failed(int(run_id))
-        retried += 1
+        if retry_one_run(repo, int(run["id"]), dry_run=dry_run, sleeper=sleeper):
+            retried += 1
     print(f"retried {retried} run(s)")
     return retried
 
@@ -164,16 +221,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--decide",
         action="store_true",
-        help="read {run, jobs, now} JSON from stdin and print the decision",
+        help="read {run, jobs} JSON from stdin and print the decision",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    parser.add_argument(
+        "--run-id",
+        default=os.environ.get("TARGET_RUN_ID", ""),
+        help="Release Please run ID; empty scans recent failed or cancelled runs",
+    )
     args = parser.parse_args(argv)
 
     if args.decide:
         payload = json.load(sys.stdin)
-        now = parse_github_time(payload["now"]) if payload.get("now") else datetime.now(timezone.utc)
-        eligible, reason = evaluate_retry(payload["run"], payload.get("jobs") or [], now)
+        eligible, reason = evaluate_retry(payload["run"], payload.get("jobs") or [])
         json.dump({"eligible": eligible, "reason": reason}, sys.stdout)
         sys.stdout.write("\n")
         return 0
@@ -181,7 +242,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.repo:
         print("GITHUB_REPOSITORY or --repo is required", file=sys.stderr)
         return 2
-    retry_recent_runs(args.repo, dry_run=args.dry_run)
+
+    run_id = str(args.run_id or "").strip()
+    if run_id:
+        retry_one_run(args.repo, int(run_id), dry_run=args.dry_run)
+    else:
+        retry_recent_runs(args.repo, dry_run=args.dry_run)
     return 0
 
 

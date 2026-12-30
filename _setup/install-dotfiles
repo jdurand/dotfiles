@@ -261,11 +261,19 @@ fish -c '
 '
 
 # Install custom tools
-# tmux-session-manager
-if [ -d "scripts/tmux-session-manager" ]; then
-  info "$(command -v tmux-session-manager >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') tmux-session-manager..."
-  cd scripts/tmux-session-manager && cargo install --path . && cd - || { echo "Failed to install tmux-session-manager"; exit 1; }
+# mux-session-manager (mux and tmux-session-manager aliases) into ~/.local/bin
+# from the latest GitHub Release on jdurand/tools. A failure (for example when
+# offline) only warns, so the rest of the setup still runs.
+info "$(command -v mux-session-manager >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') mux-session-manager..."
+mux_installer="$(mktemp)"
+if curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh -o "$mux_installer" \
+  && PREFIX="$HOME/.local/bin" sh "$mux_installer"; then
+  :
+else
+  warn "Could not install mux from jdurand/tools. Install it later with:"
+  warn "  curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh | PREFIX=\"\$HOME/.local/bin\" sh"
 fi
+rm -f "$mux_installer"
 
 # Check for +sketchybar option
 if [[ "$1" == "+aerospace" ]]; then

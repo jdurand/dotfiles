@@ -8,6 +8,18 @@ Review these files and selectively copy relevant parts to get a good understandi
 how your own CLI behaves. You can use these files as they are, but be aware system
 differences to my own may cause issues. Adapt and fork them to suit your needs.
 
+## Mux session manager
+
+The `mux` session manager lives in [jdurand/tools](https://github.com/jdurand/tools).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh | sh
+mux update --check
+mux update
+```
+
+`PREFIX` overrides `~/.local/bin`. The installer also provides `mux-session-manager` and the `tmux-session-manager` compatibility command. See the [mux README](https://github.com/jdurand/tools/blob/main/cli/mux/README.md).
+
 ## Setup
 
 To streamline the installation process, run the `./setup` script. This script will:
@@ -17,6 +29,8 @@ To streamline the installation process, run the `./setup` script. This script wi
 
 On Arch Linux, the script installs `rust`, `fish`, `fisher`, and `cmatrix` with Pacman,
 and `kanata` and `tmuxinator` from the AUR.
+The mux session manager is installed into `~/.local/bin` from the latest GitHub
+Release on [jdurand/tools](https://github.com/jdurand/tools). Upgrade later with `mux update`.
 On Omarchy, it links the tracked Hyprland files plus Omarchy hooks, extensions,
 and branding files while leaving theme-managed directories local.
 It also configures the Apple MTP keyboard with `kanata` to send Escape

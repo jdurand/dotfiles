@@ -2,12 +2,14 @@
 
 use cli_update::{
     bad_current_version, cache_dir, check_message, check_path, choose, current_exe,
-    env_disables_update_check, install_release, latest_release, now_secs, read_cache, save_check,
-    CachedView, CheckCache, Choice, Release, ReleaseClient, Tool, Version, GITHUB_API,
+    env_disables_update_check, install_release, latest_release, load_check, now_secs, read_cache,
+    save_check, CachedView, CheckCache, Choice, Release, ReleaseClient, Tool, Version,
+    CHECK_TTL_SECS, GITHUB_API,
 };
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub const TOOL: Tool = Tool {
     name: "mux",
@@ -227,6 +229,26 @@ fn api_base() -> String {
 
 pub fn auto_check_disabled() -> bool {
     env_disables_update_check(std::env::var(OPT_OUT).ok().as_deref())
+}
+
+/// Remaining lifetime of a still-fresh cache entry. `None` means a check is due.
+pub fn cache_fresh_for() -> Option<Duration> {
+    let dir = cache_directory()?;
+    let cache = load_check(&check_path(&dir))?;
+    let now = now_secs();
+    if cache.current != env!("CARGO_PKG_VERSION") || now < cache.checked_at {
+        return None;
+    }
+    let age = now - cache.checked_at;
+    if age >= CHECK_TTL_SECS {
+        None
+    } else {
+        Some(Duration::from_secs((CHECK_TTL_SECS - age) as u64))
+    }
+}
+
+pub fn check_ttl() -> Duration {
+    Duration::from_secs(CHECK_TTL_SECS as u64)
 }
 
 /// Read a still-fresh cache entry. Does not talk to the network.

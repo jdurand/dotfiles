@@ -71,7 +71,9 @@ fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<
             Style::default().fg(ctx.theme.secondary),
         ));
     }
-    if let Some(banner) = state.update.banner() {
+    let used: usize = title_spans.iter().map(|span| span.content.width()).sum();
+    let budget = (area.width as usize).saturating_sub(2).saturating_sub(used);
+    if let Some(banner) = state.update.banner_for_width(budget) {
         title_spans.push(Span::styled(
             format!("{banner} "),
             Style::default()

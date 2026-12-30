@@ -231,7 +231,7 @@ fn cached_update_surfaces_prompt_in_state_and_render() {
     state.update.load_cached();
     assert_eq!(state.update.available.as_deref(), Some("9.9.9"));
     assert_eq!(
-        state.update.banner().as_deref(),
+        state.update.banner_for_width(usize::MAX).as_deref(),
         Some("Update v9.9.9 available — press ^u to update")
     );
     assert!(!state.update.needs_background_check());
@@ -246,6 +246,12 @@ fn cached_update_surfaces_prompt_in_state_and_render() {
         "banner should name the shortcut:\n{screen}"
     );
     assert!(screen.contains('?'), "help chip missing:\n{screen}");
+
+    let narrow = render(&state, 48, 16);
+    assert!(
+        narrow.contains("^u"),
+        "narrow popup should still show ^u:\n{narrow}"
+    );
 }
 
 #[test]
@@ -304,7 +310,7 @@ fn ctrl_u_manual_check_finds_update_then_installs() {
     assert_eq!(state.update.available.as_deref(), Some("9.9.9"));
     assert!(state
         .update
-        .banner()
+        .banner_for_width(usize::MAX)
         .unwrap()
         .contains("press ^u to update"));
 
@@ -404,4 +410,33 @@ fn footer_stays_single_row_and_keeps_help() {
             .count();
         assert_eq!(footer_rows, 1, "footer should stay a single row:\n{screen}");
     }
+}
+
+#[test]
+fn ctrl_u_promotes_an_in_flight_background_check() {
+    let mut state = PickerState::new(false);
+    assert!(state.update.begin_check(false));
+    assert!(state.update.status_text("-").is_none());
+    assert!(state.update.promote_check_to_manual());
+    let status = state.update.status_text("-").unwrap();
+    assert!(status.contains("Checking for updates"), "{status}");
+    state.update.finish_check(Err("offline".into()), false);
+    let status = state.update.status_text("-").unwrap();
+    assert!(status.contains("update check failed"), "{status}");
+}
+
+#[test]
+fn failed_check_does_not_retry_on_the_next_tick() {
+    let cache = tempfile::tempdir().unwrap();
+    let missing = cache.path().join("missing-cache");
+    let _env = EnvGuard::new(&missing, None, false);
+
+    let mut state = PickerState::new(false);
+    state.update.load_cached();
+    assert!(state.update.needs_background_check());
+    assert!(state.update.begin_check(false));
+    state
+        .update
+        .finish_check(Err("cache unwritable".into()), false);
+    assert!(!state.update.needs_background_check());
 }

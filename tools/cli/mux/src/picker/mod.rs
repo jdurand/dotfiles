@@ -90,6 +90,7 @@ struct PickerRuntime<'a> {
     preview_generations: &'a mut HashMap<String, u64>,
     tx: &'a mpsc::UnboundedSender<PickerEvent>,
     discovery: &'a mut DiscoveryHandle,
+    update_task: &'a mut Option<tokio::task::JoinHandle<()>>,
 }
 
 struct DiscoveryHandle {
@@ -181,7 +182,8 @@ pub async fn run(
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_input_thread(tx.clone());
-    maybe_start_background_check(&mut state, &tx);
+    let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
+    maybe_start_background_check(&mut state, &tx, &mut update_task);
     let mut discovery = DiscoveryHandle {
         generation: Arc::new(AtomicU64::new(0)),
         task: None,
@@ -220,6 +222,7 @@ pub async fn run(
                                 preview_generations: &mut preview_generations,
                                 tx: &tx,
                                 discovery: &mut discovery,
+                                update_task: &mut update_task,
                             },
                         )
                         .await?
@@ -397,7 +400,7 @@ pub async fn run(
                 if state.update.transient != before {
                     dirty = true;
                 }
-                if maybe_start_background_check(&mut state, &tx) {
+                if maybe_start_background_check(&mut state, &tx, &mut update_task) {
                     dirty = true;
                 }
                 let preview_visible = state.preview_enabled
@@ -437,6 +440,17 @@ pub async fn run(
                 }
             }
         }
+    }
+
+    if let Some(task) = update_task.take() {
+        if state.update.installing() {
+            while !task.is_finished() {
+                state.tick_spinner();
+                terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let _ = task.await;
     }
 
     if config.preview_enabled != state.preview_enabled {
@@ -792,6 +806,7 @@ async fn handle_key(
         preview_generations,
         tx,
         discovery,
+        update_task,
     } = &mut runtime;
     let plugin_manager = *plugin_manager;
     let backend = *backend;
@@ -869,7 +884,7 @@ async fn handle_key(
             state.mode = InputMode::NewSession;
         }
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            start_update_action(state, tx);
+            start_update_action(state, tx, update_task);
         }
         KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if let Some(item) = state.selected_item().cloned() {
@@ -1055,6 +1070,7 @@ fn add_remote_context(context: &mut SessionContext, sessions: &[SessionItem]) {
 fn maybe_start_background_check(
     state: &mut PickerState,
     tx: &mpsc::UnboundedSender<PickerEvent>,
+    update_task: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> bool {
     if !state.update.needs_background_check() {
         return false;
@@ -1062,37 +1078,48 @@ fn maybe_start_background_check(
     if !state.update.begin_check(false) {
         return false;
     }
-    spawn_update_check(tx.clone(), false);
+    *update_task = Some(spawn_update_check(tx.clone(), false));
     true
 }
 
-fn start_update_action(state: &mut PickerState, tx: &mpsc::UnboundedSender<PickerEvent>) {
-    if state.update.busy() || state.update.installed {
+fn start_update_action(
+    state: &mut PickerState,
+    tx: &mpsc::UnboundedSender<PickerEvent>,
+    update_task: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if state.update.installed {
+        return;
+    }
+    if state.update.busy() {
+        state.update.promote_check_to_manual();
         return;
     }
     if state.update.wants_install() {
         if state.update.begin_install().is_some() {
-            spawn_update_install(tx.clone());
+            *update_task = Some(spawn_update_install(tx.clone()));
         }
         return;
     }
     if state.update.begin_check(true) {
-        spawn_update_check(tx.clone(), true);
+        *update_task = Some(spawn_update_check(tx.clone(), true));
     }
 }
 
-fn spawn_update_check(tx: mpsc::UnboundedSender<PickerEvent>, manual: bool) {
-    std::thread::spawn(move || {
+fn spawn_update_check(
+    tx: mpsc::UnboundedSender<PickerEvent>,
+    manual: bool,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
         let result = crate::update::check_latest().map_err(|error| error.to_string());
         let _ = tx.send(PickerEvent::Update(UpdateMsg::Checked { manual, result }));
-    });
+    })
 }
 
-fn spawn_update_install(tx: mpsc::UnboundedSender<PickerEvent>) {
-    std::thread::spawn(move || {
+fn spawn_update_install(tx: mpsc::UnboundedSender<PickerEvent>) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
         let result = crate::update::install_latest().map_err(|error| error.to_string());
         let _ = tx.send(PickerEvent::Update(UpdateMsg::Installed { result }));
-    });
+    })
 }
 
 fn write_timing(first_paint_ms: f64) {

@@ -18,6 +18,7 @@ pub struct UpdateUi {
     pub transient_error: bool,
     pub installed: bool,
     transient_until: Option<Instant>,
+    next_auto_check: Instant,
 }
 
 impl Default for UpdateUi {
@@ -35,6 +36,7 @@ impl UpdateUi {
             transient_error: false,
             installed: false,
             transient_until: None,
+            next_auto_check: Instant::now(),
         }
     }
 
@@ -47,11 +49,15 @@ impl UpdateUi {
             CachedUpdate::Available { version } => {
                 self.available = Some(version);
                 update::mark_update_surfaced();
+                self.defer_auto_check();
             }
             CachedUpdate::Current => {
                 self.available = None;
+                self.defer_auto_check();
             }
-            CachedUpdate::Stale => {}
+            CachedUpdate::Stale => {
+                self.next_auto_check = Instant::now();
+            }
         }
     }
 
@@ -59,11 +65,26 @@ impl UpdateUi {
         if update::auto_check_disabled() || self.busy.is_some() || self.installed {
             return false;
         }
-        matches!(update::cached_update(), CachedUpdate::Stale)
+        Instant::now() >= self.next_auto_check
     }
 
     pub fn busy(&self) -> bool {
         self.busy.is_some()
+    }
+
+    pub fn installing(&self) -> bool {
+        matches!(self.busy, Some(UpdateBusy::Installing { .. }))
+    }
+
+    /// Show progress and results for a check that is already running.
+    pub fn promote_check_to_manual(&mut self) -> bool {
+        match &mut self.busy {
+            Some(UpdateBusy::Checking { manual }) if !*manual => {
+                *manual = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn begin_check(&mut self, manual: bool) -> bool {
@@ -96,7 +117,9 @@ impl UpdateUi {
     }
 
     pub fn finish_check(&mut self, result: Result<LiveCheck, String>, manual: bool) {
+        let manual = manual || matches!(self.busy, Some(UpdateBusy::Checking { manual: true }));
         self.busy = None;
+        self.next_auto_check = Instant::now() + update::check_ttl();
         match result {
             Ok(LiveCheck::Available { version }) => {
                 self.available = Some(version);
@@ -159,13 +182,26 @@ impl UpdateUi {
         }
     }
 
-    pub fn banner(&self) -> Option<String> {
+    /// Prefer the full prompt, then a compact form that still names `^u`.
+    pub fn banner_for_width(&self, budget: usize) -> Option<String> {
         if self.installed {
             return None;
         }
-        self.available
-            .as_ref()
-            .map(|version| format!("Update v{version} available — press ^u to update"))
+        let version = self.available.as_ref()?;
+        let full = format!("Update v{version} available — press ^u to update");
+        if display_width(&full) <= budget {
+            return Some(full);
+        }
+        let compact = format!("^u update v{version}");
+        if display_width(&compact) <= budget {
+            return Some(compact);
+        }
+        Some("^u update".into())
+    }
+
+    fn defer_auto_check(&mut self) {
+        self.next_auto_check =
+            Instant::now() + update::cache_fresh_for().unwrap_or_else(update::check_ttl);
     }
 
     pub fn status_text(&self, spinner: &str) -> Option<String> {
@@ -185,6 +221,10 @@ impl UpdateUi {
         self.transient_error = error;
         self.transient_until = expires.then(|| Instant::now() + TRANSIENT_TTL);
     }
+}
+
+fn display_width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
 }
 
 fn short_error(prefix: &str, error: &str) -> String {

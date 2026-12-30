@@ -5,6 +5,23 @@ released version from Conventional Commits on `main`. Headings look like
 `## [0.1.0](compare-url) (YYYY-MM-DD)` or `## 0.1.0 (YYYY-MM-DD)` for the
 first release.
 
+## [0.2.1](https://github.com/jdurand/dotfiles/compare/mux-v0.2.0...mux-v0.2.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **mux:** repair session rename and allow Ctrl+X to confirm kill ([#19](https://github.com/jdurand/dotfiles/issues/19)) ([d5d9df2](https://github.com/jdurand/dotfiles/commit/d5d9df266cdf07b15c32e8092c892de4bbc02e1b))
+
+
+### Documentation
+
+* update README ([46ac8bb](https://github.com/jdurand/dotfiles/commit/46ac8bb49d07dfe8bdff2ddd6f718d30c7bb3ace))
+
+
+### Continuous Integration
+
+* **mux:** consolidate macOS release builds and auto-retry runner cancellations ([#23](https://github.com/jdurand/dotfiles/issues/23)) ([7794709](https://github.com/jdurand/dotfiles/commit/7794709fe64503ef34d5011a84dab797edcf2a44))
+
 ## [0.2.0](https://github.com/jdurand/dotfiles/compare/mux-v0.1.1...mux-v0.2.0) (2026-12-30)
 
 

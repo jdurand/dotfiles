@@ -1,6 +1,6 @@
 [package]
 name = "mux-session-manager"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["Jim Durand <hello@jdurand.com>"]
 description = "High-performance terminal multiplexer session manager"

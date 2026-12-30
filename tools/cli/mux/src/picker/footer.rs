@@ -25,6 +25,33 @@ pub struct FittedChip {
     pub required: bool,
 }
 
+const CONFIRM_HINTS: &[Hint] = &[
+    Hint {
+        key: "enter",
+        label: "confirm",
+        short: "yes",
+        required: false,
+    },
+    Hint {
+        key: "^x",
+        label: "confirm",
+        short: "yes",
+        required: false,
+    },
+    Hint {
+        key: "esc",
+        label: "cancel",
+        short: "no",
+        required: false,
+    },
+    Hint {
+        key: "?",
+        label: "help",
+        short: "help",
+        required: true,
+    },
+];
+
 const HINTS: &[Hint] = &[
     Hint {
         key: "enter",
@@ -114,14 +141,22 @@ pub fn chip_width(text: &str) -> usize {
 /// Tries full labels, then short labels, then key-only chips, dropping
 /// lower-priority optional chips rather than clipping one partway.
 pub fn fit_footer(width: usize, icons: Icons) -> Vec<FittedChip> {
+    fit_hints(width, icons, HINTS)
+}
+
+pub fn fit_confirm_footer(width: usize, icons: Icons) -> Vec<FittedChip> {
+    fit_hints(width, icons, CONFIRM_HINTS)
+}
+
+fn fit_hints(width: usize, icons: Icons, hints: &[Hint]) -> Vec<FittedChip> {
     for style in [ChipStyle::Full, ChipStyle::Short, ChipStyle::KeyOnly] {
-        if let Some(fitted) = fit_with_style(width, icons, style) {
+        if let Some(fitted) = fit_with_style(width, icons, style, hints) {
             return fitted;
         }
     }
     // Even `?` alone may be wider than a pathological width; still return it
     // so the help affordance is never omitted.
-    let help = HINTS.iter().find(|hint| hint.required).unwrap();
+    let help = hints.iter().find(|hint| hint.required).unwrap();
     vec![FittedChip {
         key: help.key,
         text: chip_text(help, icons, ChipStyle::KeyOnly),
@@ -129,8 +164,13 @@ pub fn fit_footer(width: usize, icons: Icons) -> Vec<FittedChip> {
     }]
 }
 
-fn fit_with_style(width: usize, icons: Icons, style: ChipStyle) -> Option<Vec<FittedChip>> {
-    let help = HINTS.iter().find(|hint| hint.required)?;
+fn fit_with_style(
+    width: usize,
+    icons: Icons,
+    style: ChipStyle,
+    hints: &[Hint],
+) -> Option<Vec<FittedChip>> {
+    let help = hints.iter().find(|hint| hint.required)?;
     let help_text = chip_text(help, icons, style);
     let help_width = chip_width(&help_text);
     if help_width > width {
@@ -139,7 +179,7 @@ fn fit_with_style(width: usize, icons: Icons, style: ChipStyle) -> Option<Vec<Fi
 
     let mut chosen: Vec<FittedChip> = Vec::new();
     let mut used = 0usize;
-    for hint in HINTS.iter().filter(|hint| !hint.required) {
+    for hint in hints.iter().filter(|hint| !hint.required) {
         let text = chip_text(hint, icons, style);
         let next = used + chip_width(&text);
         if next + help_width <= width {
@@ -241,5 +281,29 @@ mod tests {
         if keys.contains(&"^r") {
             assert!(keys.contains(&"^x") || keys.contains(&"^n") || keys.contains(&"enter"));
         }
+    }
+
+    #[test]
+    fn confirm_footer_keeps_help_and_confirm_keys() {
+        for icons in [Icons { enabled: true }, Icons { enabled: false }] {
+            for width in [12, 20, 36, 50, 80, 140] {
+                let chips = fit_confirm_footer(width, icons);
+                assert!(
+                    chips.iter().any(|chip| chip.key == "?"),
+                    "help chip missing at width {width}"
+                );
+                assert!(
+                    footer_width(&chips) <= width || width < 3,
+                    "confirm footer overflow at width {width}"
+                );
+                assert_eq!(chips.last().map(|chip| chip.key), Some("?"));
+            }
+        }
+        let chips = fit_confirm_footer(80, Icons { enabled: false });
+        let keys: Vec<_> = chips.iter().map(|chip| chip.key).collect();
+        assert!(keys.contains(&"enter"));
+        assert!(keys.contains(&"^x"));
+        assert!(keys.contains(&"esc"));
+        assert!(chips.iter().any(|chip| chip.text.contains("confirm")));
     }
 }

@@ -102,6 +102,13 @@ impl RexClient {
             inspect_cache: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_binary(binary: impl Into<String>) -> Self {
+        let mut client = Self::new();
+        client.binary = binary.into();
+        client
+    }
 }
 
 impl Default for RexClient {
@@ -644,16 +651,24 @@ impl SessionBackend for RexClient {
         result
     }
     async fn rename_session(&self, session: &str, label: &str) -> Result<()> {
-        let result = self
-            .output(&[
-                "session",
-                "rename",
-                "-s",
-                &self.resolve_id(session).await?,
-                label,
-            ])
-            .await
-            .map(|_| ());
+        let remote = self.remote_target(session).0.cloned();
+        let id = self.resolve_id(session).await?;
+        // Rex documents `rex session rename [SESSION] LABEL`.
+        let new_label = crate::core::session::remote_display_label(label);
+        let result = match remote {
+            Some(remote) => self
+                .output_for_server(
+                    &remote.server,
+                    remote.timeout_ms,
+                    &["session", "rename", &id, new_label],
+                )
+                .await
+                .map(|_| ()),
+            None => self
+                .output(&["session", "rename", &id, new_label])
+                .await
+                .map(|_| ()),
+        };
         self.invalidate_list_cache().await;
         result
     }
@@ -969,13 +984,7 @@ mod tests {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return false;
         };
-        let state = stat
-            .rsplit(')')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .next();
+        let state = stat.rsplit(')').next().unwrap_or("").trim().chars().next();
         matches!(state, Some('R' | 'S' | 'D'))
     }
 
@@ -1012,5 +1021,158 @@ mod tests {
             !process_is_running(pid),
             "hung rex child {pid} was still running"
         );
+    }
+
+    fn write_fake_rex(
+        dir: &std::path::Path,
+        log: &std::path::Path,
+        state: &std::path::Path,
+    ) -> std::path::PathBuf {
+        let script = dir.join("rex");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+log = {log:?}
+state_path = {state:?}
+with open(log, "a", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\n")
+args = sys.argv[1:]
+cleaned = []
+remote = False
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg in ("--server", "-S"):
+        remote = True
+        i += 2
+        continue
+    if arg in ("--timeout", "--client", "-C"):
+        i += 2
+        continue
+    cleaned.append(arg)
+    i += 1
+
+def load():
+    with open(state_path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+def save(data):
+    with open(state_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+def dump(obj):
+    json.dump(obj, sys.stdout)
+    sys.stdout.write("\n")
+
+data = load()
+bucket = "remote" if remote else "local"
+if cleaned[:1] == ["whoami"]:
+    dump({{"session_id": "session:local", "host_id": "local"}})
+elif cleaned[:1] == ["ls"]:
+    dump({{"sessions": data[bucket]}})
+elif cleaned[:2] == ["session", "inspect"]:
+    dump({{"session_id": cleaned[2] if len(cleaned) > 2 else "", "windows": []}})
+elif cleaned[:2] == ["session", "rename"]:
+    rest = cleaned[2:]
+    if len(rest) != 2 or rest[0].startswith("-"):
+        sys.stderr.write("usage: rex session rename [SESSION] LABEL\n")
+        sys.exit(2)
+    session, label = rest
+    found = False
+    for item in data[bucket]:
+        if item["session_id"] == session or item["label"] == session:
+            item["label"] = label
+            found = True
+    if not found:
+        sys.stderr.write("session not found\n")
+        sys.exit(1)
+    save(data)
+elif cleaned[:1] == ["capture"]:
+    sys.stdout.write("preview\n")
+elif cleaned[:2] == ["client", "ls"]:
+    dump({{"clients": []}})
+else:
+    dump({{}})
+"#,
+                log = log.display().to_string(),
+                state = state.display().to_string(),
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        script
+    }
+
+    #[tokio::test]
+    async fn rename_session_uses_positional_rex_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("rex.log");
+        let state = dir.path().join("sessions.json");
+        std::fs::write(&log, "").unwrap();
+        std::fs::write(
+            &state,
+            r#"{"local":[{"session_id":"session:notes","label":"notes"}],"remote":[{"session_id":"session:api","label":"api"}]}"#,
+        )
+        .unwrap();
+        let rex = write_fake_rex(dir.path(), &log, &state);
+        let client = RexClient::with_binary(rex.to_string_lossy().to_string());
+        client.rename_session("notes", "journal").await.unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls
+                .lines()
+                .any(|line| line == "session rename session:notes journal"),
+            "unexpected rex rename invocation:\n{calls}"
+        );
+        assert!(
+            !calls.contains("rename -s"),
+            "rename still passed -s:\n{calls}"
+        );
+        let listed = client.get_session_context().await.unwrap();
+        assert!(listed
+            .all_tmux_sessions
+            .iter()
+            .any(|session| session.name == "journal"));
+    }
+
+    #[tokio::test]
+    async fn rename_remote_session_uses_server_and_strips_display_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("rex.log");
+        let state = dir.path().join("sessions.json");
+        std::fs::write(&log, "").unwrap();
+        std::fs::write(
+            &state,
+            r#"{"local":[{"session_id":"session:notes","label":"notes"}],"remote":[{"session_id":"session:api","label":"api"}]}"#,
+        )
+        .unwrap();
+        let rex = write_fake_rex(dir.path(), &log, &state);
+        let client = RexClient::with_binary(rex.to_string_lossy().to_string()).with_remotes(vec![
+            crate::config::RexRemote {
+                name: "studio".into(),
+                server: "studio".into(),
+                timeout_ms: 750,
+            },
+        ]);
+        client
+            .rename_session("api (remote:studio)", "web (remote:studio)")
+            .await
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.lines().any(|line| {
+                line.contains("--server studio") && line.contains("session rename session:api web")
+            }),
+            "remote rename missed --server or positional args:\n{calls}"
+        );
+        let remote: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(remote["remote"][0]["label"], "web");
     }
 }

@@ -813,23 +813,24 @@ async fn handle_key(
     let tx = *tx;
 
     if state.mode == InputMode::ConfirmKill {
-        match key.code {
-            KeyCode::Enter => {
-                if let Some(name) = state.pending_name.take() {
-                    if let Err(error) = plugin_manager.kill_session(&name, context).await {
-                        state.status = Some(format!("kill failed: {error}"));
-                    } else {
-                        invalidate_preview(&name, cache, preview_inflight, preview_generations);
-                        start_refresh(state, plugin_manager, backend, tx, discovery);
-                    }
+        let confirm = matches!(key.code, KeyCode::Enter)
+            || matches!(
+                key.code,
+                KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL)
+            );
+        if confirm {
+            if let Some(name) = state.pending_name.take() {
+                if let Err(error) = plugin_manager.kill_session(&name, context).await {
+                    state.status = Some(format!("kill failed: {error}"));
+                } else {
+                    invalidate_preview(&name, cache, preview_inflight, preview_generations);
+                    start_refresh(state, plugin_manager, backend, tx, discovery);
                 }
-                state.mode = InputMode::Search;
             }
-            KeyCode::Esc => {
-                state.pending_name = None;
-                state.mode = InputMode::Search;
-            }
-            _ => {}
+            state.mode = InputMode::Search;
+        } else if key.code == KeyCode::Esc {
+            state.pending_name = None;
+            state.mode = InputMode::Search;
         }
         return Ok(false);
     }
@@ -874,7 +875,7 @@ async fn handle_key(
         }
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if let Some(name) = state.selected_item().map(|item| item.name.clone()) {
-                state.prompt = name.clone();
+                state.prompt = crate::core::session::remote_display_label(&name).to_string();
                 state.pending_name = Some(name);
                 state.mode = InputMode::Rename;
             }
@@ -948,16 +949,22 @@ async fn handle_prompt_key(
                     }
                     InputMode::Rename => {
                         if let Some(old) = state.pending_name.take() {
-                            if let Err(error) = backend.rename_session(&old, &value).await {
-                                state.status = Some(format!("rename failed: {error}"));
-                            } else {
-                                invalidate_preview(
-                                    &old,
-                                    cache,
-                                    preview_inflight,
-                                    preview_generations,
-                                );
-                                start_refresh(state, plugin_manager, backend, tx, discovery);
+                            let new_display =
+                                crate::core::session::rename_display_name(&old, &value);
+                            if new_display != old {
+                                if let Err(error) = backend.rename_session(&old, &new_display).await
+                                {
+                                    state.status = Some(format!("rename failed: {error}"));
+                                } else {
+                                    state.rename_named(&old, new_display);
+                                    invalidate_preview(
+                                        &old,
+                                        cache,
+                                        preview_inflight,
+                                        preview_generations,
+                                    );
+                                    start_refresh(state, plugin_manager, backend, tx, discovery);
+                                }
                             }
                         }
                     }
@@ -1125,5 +1132,240 @@ fn spawn_update_install(tx: mpsc::UnboundedSender<PickerEvent>) -> tokio::task::
 fn write_timing(first_paint_ms: f64) {
     if let Ok(path) = std::env::var("MUX_TIMING_FILE") {
         let _ = std::fs::write(path, format!("first_paint_ms={first_paint_ms:.3}\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::mock::MockBackend;
+    use crate::core::session::SessionMetadata;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    struct Harness {
+        state: PickerState,
+        plugin_manager: Arc<PluginManager>,
+        backend: Arc<dyn SessionBackend>,
+        context: SessionContext,
+        cache: PreviewCache,
+        preview_inflight: HashSet<String>,
+        preview_generations: HashMap<String, u64>,
+        tx: mpsc::UnboundedSender<PickerEvent>,
+        _rx: mpsc::UnboundedReceiver<PickerEvent>,
+        discovery: DiscoveryHandle,
+    }
+
+    impl Harness {
+        async fn mock() -> Self {
+            let backend: Arc<dyn SessionBackend> = Arc::new(MockBackend::demo());
+            Self::with_backend(backend).await
+        }
+
+        async fn with_backend(backend: Arc<dyn SessionBackend>) -> Self {
+            let plugin_manager = Arc::new(PluginManager::with_backend(backend.clone()));
+            let context = backend.get_session_context().await.unwrap();
+            let mut state = PickerState::new(false);
+            let items = plugin_manager
+                .discover_all_sessions(&context)
+                .await
+                .unwrap();
+            state.merge_sessions(items);
+            let remotes = backend.get_remote_sessions().await.unwrap();
+            if !remotes.is_empty() {
+                state.merge_sessions(
+                    remotes
+                        .into_iter()
+                        .map(|session| {
+                            SessionItem::new(
+                                session.name,
+                                "active".into(),
+                                10,
+                                SessionMetadata::new("active".into()),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            state.loading = false;
+            let (tx, rx) = mpsc::unbounded_channel();
+            Self {
+                state,
+                plugin_manager,
+                backend,
+                context,
+                cache: PreviewCache::new(),
+                preview_inflight: HashSet::new(),
+                preview_generations: HashMap::new(),
+                tx,
+                _rx: rx,
+                discovery: DiscoveryHandle {
+                    generation: Arc::new(AtomicU64::new(0)),
+                    task: None,
+                },
+            }
+        }
+
+        async fn press(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+            handle_key(
+                KeyEvent::new(code, modifiers),
+                &mut self.state,
+                PickerRuntime {
+                    plugin_manager: &self.plugin_manager,
+                    backend: &self.backend,
+                    context: &mut self.context,
+                    cache: &mut self.cache,
+                    preview_inflight: &mut self.preview_inflight,
+                    preview_generations: &mut self.preview_generations,
+                    tx: &self.tx,
+                    discovery: &mut self.discovery,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn type_text(&mut self, text: &str) {
+            for ch in text.chars() {
+                self.press(KeyCode::Char(ch), KeyModifiers::NONE).await;
+            }
+        }
+
+        fn select_named(&mut self, name: &str) {
+            let start = self.state.selected;
+            loop {
+                if self.state.selected_item().map(|item| item.name.as_str()) == Some(name) {
+                    return;
+                }
+                self.state.move_selection(1);
+                if self.state.selected == start {
+                    panic!("session {name} was not in the picker");
+                }
+            }
+        }
+
+        async fn session_names(&self) -> Vec<String> {
+            let mut names: Vec<_> = self
+                .backend
+                .get_session_context()
+                .await
+                .unwrap()
+                .all_tmux_sessions
+                .into_iter()
+                .map(|session| session.name)
+                .collect();
+            names.extend(
+                self.backend
+                    .get_remote_sessions()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|session| session.name),
+            );
+            names
+        }
+    }
+
+    fn ctrl(ch: char) -> (KeyCode, KeyModifiers) {
+        (KeyCode::Char(ch), KeyModifiers::CONTROL)
+    }
+
+    #[tokio::test]
+    async fn mock_picker_renames_the_selected_session() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("notes");
+        let (code, modifiers) = ctrl('r');
+        harness.press(code, modifiers).await;
+        assert_eq!(harness.state.mode, InputMode::Rename);
+        assert_eq!(harness.state.prompt, "notes");
+        for _ in 0..8 {
+            harness.press(KeyCode::Backspace, KeyModifiers::NONE).await;
+        }
+        harness.type_text("journal").await;
+        harness.press(KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!(harness.state.mode, InputMode::Search);
+        assert!(harness.state.status.is_none(), "{:?}", harness.state.status);
+        let names = harness.session_names().await;
+        assert!(names.iter().any(|name| name == "journal"), "{names:?}");
+        assert!(!names.iter().any(|name| name == "notes"), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn mock_picker_rename_escape_cancels_and_unchanged_name_is_a_noop() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("notes");
+        let (code, modifiers) = ctrl('r');
+        harness.press(code, modifiers).await;
+        harness.press(KeyCode::Esc, KeyModifiers::NONE).await;
+        assert_eq!(harness.state.mode, InputMode::Search);
+        assert!(harness
+            .session_names()
+            .await
+            .iter()
+            .any(|name| name == "notes"));
+
+        harness.select_named("notes");
+        harness.press(code, modifiers).await;
+        harness.press(KeyCode::Enter, KeyModifiers::NONE).await;
+        assert!(harness.state.status.is_none(), "{:?}", harness.state.status);
+        assert!(harness
+            .session_names()
+            .await
+            .iter()
+            .any(|name| name == "notes"));
+    }
+
+    #[tokio::test]
+    async fn mock_picker_renames_a_remote_row_without_keeping_the_suffix_in_the_prompt() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("api (remote:studio)");
+        let (code, modifiers) = ctrl('r');
+        harness.press(code, modifiers).await;
+        assert_eq!(harness.state.prompt, "api");
+        for _ in 0..4 {
+            harness.press(KeyCode::Backspace, KeyModifiers::NONE).await;
+        }
+        harness.type_text("web").await;
+        harness.press(KeyCode::Enter, KeyModifiers::NONE).await;
+        let names = harness.session_names().await;
+        assert!(
+            names.iter().any(|name| name == "web (remote:studio)"),
+            "{names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ctrl_x_twice_kills_the_selected_session() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("notes");
+        let (code, modifiers) = ctrl('x');
+        harness.press(code, modifiers).await;
+        assert_eq!(harness.state.mode, InputMode::ConfirmKill);
+        harness.press(code, modifiers).await;
+        assert_eq!(harness.state.mode, InputMode::Search);
+        let names = harness.session_names().await;
+        assert!(!names.iter().any(|name| name == "notes"), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn ctrl_x_then_enter_kills_the_selected_session() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("api");
+        let (code, modifiers) = ctrl('x');
+        harness.press(code, modifiers).await;
+        harness.press(KeyCode::Enter, KeyModifiers::NONE).await;
+        let names = harness.session_names().await;
+        assert!(!names.iter().any(|name| name == "api"), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn ctrl_x_then_escape_cancels_without_killing() {
+        let mut harness = Harness::mock().await;
+        harness.select_named("notes");
+        let (code, modifiers) = ctrl('x');
+        harness.press(code, modifiers).await;
+        harness.press(KeyCode::Esc, KeyModifiers::NONE).await;
+        assert_eq!(harness.state.mode, InputMode::Search);
+        let names = harness.session_names().await;
+        assert!(names.iter().any(|name| name == "notes"), "{names:?}");
     }
 }

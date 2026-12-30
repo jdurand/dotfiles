@@ -111,7 +111,7 @@ fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<
         ]),
         InputMode::ConfirmKill => Line::from(Span::styled(
             format!(
-                " kill {}?   enter confirm   esc cancel",
+                " kill {}?   enter/^x confirm   esc cancel",
                 state.pending_name.as_deref().unwrap_or("session")
             ),
             Style::default().fg(ctx.theme.error),
@@ -381,7 +381,11 @@ fn draw_preview(
 
 fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'_>) {
     let width = area.width as usize;
-    let chips = fit_footer(width, ctx.icons);
+    let chips = if state.mode == InputMode::ConfirmKill {
+        crate::picker::footer::fit_confirm_footer(width, ctx.icons)
+    } else {
+        fit_footer(width, ctx.icons)
+    };
     let mut spans = Vec::new();
     let spinner = ctx.icons.spinner(state.spinner_frame);
     let update_status = state.update.status_text(spinner);
@@ -435,7 +439,7 @@ fn draw_help(frame: &mut Frame, area: Rect, ctx: &DrawCtx<'_>) {
     );
     let rows = [
         (ctx.icons.enter(), "enter", "switch to the selected session"),
-        (ctx.icons.kill(), "^x", "kill session"),
+        (ctx.icons.kill(), "^x", "kill session; enter or ^x confirms"),
         (ctx.icons.rename(), "^r", "rename session"),
         (ctx.icons.new_session(), "^n", "create a new session"),
         (ctx.icons.start(), "^s", "start an inactive project"),

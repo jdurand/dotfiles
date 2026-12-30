@@ -7,6 +7,31 @@ pub fn is_floating_session(name: &str) -> bool {
     name.contains("scratch") || matches!(name, "assistant-terminal" | "quick-terminal")
 }
 
+/// Split a picker display name into the backend label and optional remote host.
+pub fn split_remote_display_name(name: &str) -> (&str, Option<&str>) {
+    if let Some((label, rest)) = name.rsplit_once(" (remote:") {
+        if let Some(host) = rest.strip_suffix(')') {
+            if !label.is_empty() && !host.is_empty() {
+                return (label, Some(host));
+            }
+        }
+    }
+    (name, None)
+}
+
+pub fn remote_display_label(name: &str) -> &str {
+    split_remote_display_name(name).0
+}
+
+/// Keep a remote row's display suffix after the user edits the session label.
+pub fn rename_display_name(original: &str, new_label: &str) -> String {
+    let label = remote_display_label(new_label.trim());
+    match split_remote_display_name(original).1 {
+        Some(host) => format!("{label} (remote:{host})"),
+        None => label.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionItem {
     pub id: Uuid,
@@ -272,5 +297,19 @@ mod tests {
             SessionMetadata::new("scratch".to_string()),
         );
         assert!(item.format_for_display().contains("󰆍"));
+    }
+
+    #[test]
+    fn remote_display_names_split_label_from_host() {
+        assert_eq!(
+            split_remote_display_name("api (remote:studio)"),
+            ("api", Some("studio"))
+        );
+        assert_eq!(split_remote_display_name("notes"), ("notes", None));
+        assert_eq!(
+            rename_display_name("api (remote:studio)", "web"),
+            "web (remote:studio)"
+        );
+        assert_eq!(rename_display_name("notes", "journal"), "journal");
     }
 }

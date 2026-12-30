@@ -67,6 +67,14 @@ impl PickerState {
             .and_then(|ranked| self.items.get(ranked.index))
     }
 
+    pub fn rename_named(&mut self, old_name: &str, new_name: String) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.name == old_name) {
+            item.name = new_name.clone();
+        }
+        self.refilter();
+        self.select_name(&new_name);
+    }
+
     pub fn merge_sessions(&mut self, incoming: Vec<SessionItem>) {
         let selected_name = self.selected_item().map(|item| item.name.clone());
         let mut by_name: HashMap<String, usize> = self

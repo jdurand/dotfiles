@@ -17,7 +17,7 @@ Remote Rex rows appear from cache first, then refresh in the background. Preview
 | Key | Action |
 | --- | --- |
 | `Enter` | Switch to the selected session |
-| `Ctrl-x` | Kill the selected session |
+| `Ctrl-x` | Kill the selected session. Confirm with `Enter` or `Ctrl-x`; `Esc` cancels |
 | `Ctrl-r` | Rename the selected session |
 | `Ctrl-n` | Create a new session |
 | `Ctrl-s` | Start an inactive project in the background |

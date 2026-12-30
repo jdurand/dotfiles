@@ -33,6 +33,175 @@ rex.action{
 
 rex.bind("ctrl+alt+p", "toggle_previous_session")
 
+-- Last local session label seen while the focused session was on this Mac.
+-- Rex for Mac runs this file's actions on the Mac even when the focused
+-- session is remote, so rex.exec below talks to the Mac server.
+local last_local_session = nil
+local last_snapshot = nil
+local pick_result = nil
+local floating_tool_in_active_window
+
+local function rex_binary()
+  local candidates = {
+    "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+  }
+  local home = os.getenv("HOME")
+  if home and home ~= "" then
+    candidates[#candidates + 1] = home
+      .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+  end
+  for _, path in ipairs(candidates) do
+    local file = io.open(path, "r")
+    if file then
+      file:close()
+      return path
+    end
+  end
+  return "rex"
+end
+
+local function local_rex(args)
+  local argv = { rex_binary() }
+  for i = 2, #args do argv[#argv + 1] = args[i] end
+  local result, err = rex.exec(argv, { timeout = 2, env = { REX_SERVER = false } })
+  if not result then
+    rex.log("warn", "mux rex command failed to start: " .. tostring(err))
+  end
+  return result
+end
+
+local function local_snapshot(current_session_id)
+  local whoami = local_rex({ "rex", "whoami", "--json" })
+  local listed = local_rex({ "rex", "ls", "--json" })
+  if not (whoami and whoami.ok and listed and listed.ok) then
+    rex.log("warn", "mux snapshot failed: local whoami or ls did not succeed")
+    return nil
+  end
+  local identity = rex.json.decode(whoami.stdout)
+  local listing = rex.json.decode(listed.stdout)
+  if type(identity) ~= "table" or type(listing) ~= "table" or type(identity.host_id) ~= "string" then
+    rex.log("warn", "mux snapshot failed: whoami or ls JSON was not usable")
+    return nil
+  end
+  if type(listing.sessions) ~= "table" then
+    rex.log("warn", "mux snapshot failed: ls JSON had no sessions")
+    return nil
+  end
+  if current_session_id then
+    for _, session in ipairs(listing.sessions) do
+      if session.session_id == current_session_id and type(session.label) == "string" then
+        last_local_session = session.label
+      end
+    end
+  end
+
+  return rex.json.encode({
+    host_id = identity.host_id,
+    previous_session = last_local_session,
+    sessions = listing.sessions,
+  })
+end
+
+local function session_manager_command(ctx)
+  local snapshot = local_snapshot(ctx.session_id)
+  last_snapshot = snapshot
+  if not snapshot then
+    return { "mux-session-manager", "--no-popup" }
+  end
+  -- The picker runs on the session host, so the result file is written there.
+  -- The detached watcher reads it from that same host after the picker exits.
+  local made = rex.exec.session({ "mktemp", "/tmp/mux-rex-pick.XXXXXX" }, { timeout = 2 })
+  if not (made and made.ok and made.output) then return { "mux-session-manager", "--no-popup" } end
+  pick_result = made.output:match("(%S+)")
+  if not pick_result then return { "mux-session-manager", "--no-popup" } end
+  return {
+    "/usr/bin/env",
+    "MUX_REX_SNAPSHOT=" .. snapshot,
+    "MUX_REX_PICK_RESULT=" .. pick_result,
+    "mux-session-manager",
+    "--no-popup",
+    "--rex-snapshot",
+    snapshot,
+  }
+end
+
+local function focused_session_is_local(ctx, snapshot)
+  if not snapshot or not ctx.session_id then return true end
+  local decoded = rex.json.decode(snapshot)
+  if type(decoded) ~= "table" or type(decoded.sessions) ~= "table" then return true end
+  for _, session in ipairs(decoded.sessions) do
+    if session.session_id == ctx.session_id then return true end
+  end
+  return false
+end
+
+local function remote_server_address()
+  local listed = local_rex({ "rex", "hosts", "--json" })
+  if not (listed and listed.ok and listed.stdout) then return nil end
+  local decoded = rex.json.decode(listed.stdout)
+  if type(decoded) ~= "table" or type(decoded.hosts) ~= "table" then return nil end
+  local host = decoded.hosts[1]
+  if type(host) ~= "table" or type(host.host) ~= "table" then return nil end
+  local endpoints = host.host.endpoints
+  if type(endpoints) == "table" and type(endpoints[1]) == "string" then
+    return endpoints[1]
+  end
+  return nil
+end
+
+local function ssh_target(endpoint)
+  if type(endpoint) ~= "string" then return nil end
+  return endpoint:match("^ssh://([^/]+)")
+end
+
+local function start_pick_watcher(remote_server)
+  -- Return from the action immediately. A detached Mac process waits for the
+  -- pick result and performs the local switch after the picker exits.
+  if not pick_result then return end
+  local script = os.tmpname()
+  local file = io.open(script, "w")
+  if not file then
+    rex.log("warn", "mux could not write the switch-back watcher")
+    return
+  end
+  local ssh = ssh_target(remote_server)
+  file:write("#!/bin/sh\n")
+  file:write("rex=" .. string.format("%q", rex_binary()) .. "\n")
+  file:write("pick=" .. string.format("%q", pick_result) .. "\n")
+  file:write("ssh_target=" .. string.format("%q", ssh or "") .. "\n")
+  file:write([[
+text=""
+i=0
+while [ "$i" -lt 1800 ]; do
+  if [ -n "$ssh_target" ]; then
+    text=$(ssh -o BatchMode=yes -o ConnectTimeout=2 "$ssh_target" cat "$pick" 2>/dev/null || true)
+  else
+    text=$(cat "$pick" 2>/dev/null || true)
+  fi
+  case "$text" in
+    *'"action":"local"'*) break ;;
+  esac
+  i=$((i + 1))
+  sleep 0.2
+done
+session=$(printf '%s' "$text" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
+if [ -n "$session" ]; then
+  "$rex" do session.select --args "{\"session_id\":\"$session\"}" >/dev/null 2>&1 || true
+fi
+if [ -n "$ssh_target" ]; then
+  ssh -o BatchMode=yes -o ConnectTimeout=2 "$ssh_target" rm -f "$pick" >/dev/null 2>&1 || true
+else
+  rm -f "$pick"
+fi
+]])
+  file:write("rm -f " .. string.format("%q", script) .. "\n")
+  file:close()
+  local handle, err = rex.exec.start({ "/bin/sh", script }, { detach = true })
+  if not handle then
+    rex.log("warn", "mux switch-back watcher failed to start: " .. tostring(err))
+  end
+end
+
 local floating_tools = {
   session_manager = {
     label = "rex-float-session-manager",
@@ -135,7 +304,9 @@ end
 
 local function new_floating_tool(ctx, tool, view)
   local options = { cwd = active_directory(ctx, view) }
-  if tool.command then
+  if tool.label == floating_tools.session_manager.label then
+    options.command = session_manager_command(ctx)
+  elseif tool.command then
     options.command = tool.command
   elseif tool.label == floating_tools.assistant.label then
     options.command = { "/bin/sh", "-lc", os.getenv("ASSISTANT") or "opencode" }
@@ -165,6 +336,16 @@ rex.action{
     local layer = floating_tool_in_view(view, tool.label)
     if not layer then
       new_floating_tool(ctx, tool, view)
+      if tool.label == floating_tools.session_manager.label then
+        local remote = nil
+        if pick_result and not focused_session_is_local(ctx, last_snapshot) then
+          remote = remote_server_address()
+          if not remote then
+            rex.log("warn", "mux remote switch-back has no host endpoint")
+          end
+        end
+        start_pick_watcher(remote)
+      end
       return true
     end
 

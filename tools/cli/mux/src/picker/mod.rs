@@ -5,6 +5,7 @@ pub mod preview;
 pub mod render;
 pub mod state;
 pub mod theme;
+pub mod update;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,6 +68,17 @@ enum PickerEvent {
         generation: u64,
         context: SessionContext,
     },
+    Update(UpdateMsg),
+}
+
+enum UpdateMsg {
+    Checked {
+        manual: bool,
+        result: Result<crate::update::LiveCheck, String>,
+    },
+    Installed {
+        result: Result<String, String>,
+    },
 }
 
 struct PickerRuntime<'a> {
@@ -78,6 +90,7 @@ struct PickerRuntime<'a> {
     preview_generations: &'a mut HashMap<String, u64>,
     tx: &'a mpsc::UnboundedSender<PickerEvent>,
     discovery: &'a mut DiscoveryHandle,
+    update_task: &'a mut Option<tokio::task::JoinHandle<()>>,
 }
 
 struct DiscoveryHandle {
@@ -142,6 +155,7 @@ pub async fn run(
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
 
     let mut state = PickerState::new(config.preview_enabled);
+    state.update.load_cached();
     let backend_label = backend.kind().as_str().to_string();
     let theme = Theme::load();
     let mut preview_view = PreviewView {
@@ -165,10 +179,11 @@ pub async fn run(
 
     terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
     write_timing(started.elapsed().as_secs_f64() * 1000.0);
-    crate::update::schedule_notice_after_paint();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_input_thread(tx.clone());
+    let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
+    maybe_start_background_check(&mut state, &tx, &mut update_task);
     let mut discovery = DiscoveryHandle {
         generation: Arc::new(AtomicU64::new(0)),
         task: None,
@@ -207,6 +222,7 @@ pub async fn run(
                                 preview_generations: &mut preview_generations,
                                 tx: &tx,
                                 discovery: &mut discovery,
+                                update_task: &mut update_task,
                             },
                         )
                         .await?
@@ -364,11 +380,27 @@ pub async fn run(
                             }
                         }
                     }
+                    PickerEvent::Update(UpdateMsg::Checked { manual, result }) => {
+                        state.update.finish_check(result, manual);
+                        dirty = true;
+                    }
+                    PickerEvent::Update(UpdateMsg::Installed { result }) => {
+                        state.update.finish_install(result);
+                        dirty = true;
+                    }
                 }
             }
             _ = tokio::time::sleep(timeout) => {
-                if state.loading {
+                if state.loading || state.update.busy() {
                     state.tick_spinner();
+                    dirty = true;
+                }
+                let before = state.update.transient.clone();
+                state.update.tick();
+                if state.update.transient != before {
+                    dirty = true;
+                }
+                if maybe_start_background_check(&mut state, &tx, &mut update_task) {
                     dirty = true;
                 }
                 let preview_visible = state.preview_enabled
@@ -408,6 +440,17 @@ pub async fn run(
                 }
             }
         }
+    }
+
+    if let Some(task) = update_task.take() {
+        if state.update.installing() {
+            while !task.is_finished() {
+                state.tick_spinner();
+                terminal.draw(|frame| render::draw(frame, &state, &preview_view, &draw_ctx))?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let _ = task.await;
     }
 
     if config.preview_enabled != state.preview_enabled {
@@ -763,6 +806,7 @@ async fn handle_key(
         preview_generations,
         tx,
         discovery,
+        update_task,
     } = &mut runtime;
     let plugin_manager = *plugin_manager;
     let backend = *backend;
@@ -788,6 +832,13 @@ async fn handle_key(
             _ => {}
         }
         return Ok(false);
+    }
+
+    if !matches!(
+        key.code,
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL)
+    ) {
+        state.update.on_input();
     }
 
     match key.code {
@@ -831,6 +882,9 @@ async fn handle_key(
         KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.prompt.clear();
             state.mode = InputMode::NewSession;
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            start_update_action(state, tx, update_task);
         }
         KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if let Some(item) = state.selected_item().cloned() {
@@ -1011,6 +1065,61 @@ fn add_remote_context(context: &mut SessionContext, sessions: &[SessionItem]) {
             })
             .collect(),
     );
+}
+
+fn maybe_start_background_check(
+    state: &mut PickerState,
+    tx: &mpsc::UnboundedSender<PickerEvent>,
+    update_task: &mut Option<tokio::task::JoinHandle<()>>,
+) -> bool {
+    if !state.update.needs_background_check() {
+        return false;
+    }
+    if !state.update.begin_check(false) {
+        return false;
+    }
+    *update_task = Some(spawn_update_check(tx.clone(), false));
+    true
+}
+
+fn start_update_action(
+    state: &mut PickerState,
+    tx: &mpsc::UnboundedSender<PickerEvent>,
+    update_task: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if state.update.installed {
+        return;
+    }
+    if state.update.busy() {
+        state.update.promote_check_to_manual();
+        return;
+    }
+    if state.update.wants_install() {
+        if state.update.begin_install().is_some() {
+            *update_task = Some(spawn_update_install(tx.clone()));
+        }
+        return;
+    }
+    if state.update.begin_check(true) {
+        *update_task = Some(spawn_update_check(tx.clone(), true));
+    }
+}
+
+fn spawn_update_check(
+    tx: mpsc::UnboundedSender<PickerEvent>,
+    manual: bool,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        let result = crate::update::check_latest().map_err(|error| error.to_string());
+        let _ = tx.send(PickerEvent::Update(UpdateMsg::Checked { manual, result }));
+    })
+}
+
+fn spawn_update_install(tx: mpsc::UnboundedSender<PickerEvent>) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        let result = crate::update::install_latest().map_err(|error| error.to_string());
+        let _ = tx.send(PickerEvent::Update(UpdateMsg::Installed { result }));
+    })
 }
 
 fn write_timing(first_paint_ms: f64) {

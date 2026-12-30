@@ -108,7 +108,7 @@ async fn main() -> Result<()> {
     if backend.kind() == core::backend::BackendKind::Tmux && backend.is_inside() && !force_no_popup
     {
         let result = show_tmux_popup(&matches);
-        update::print_cached_notice();
+        // The popup child runs the picker with `--no-popup` and owns update UI.
         return result;
     }
 

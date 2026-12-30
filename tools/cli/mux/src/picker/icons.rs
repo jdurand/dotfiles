@@ -102,6 +102,10 @@ impl Icons {
         self.pick("󰋖", "?")
     }
 
+    pub fn update(self) -> &'static str {
+        self.pick("󰚰", "u")
+    }
+
     pub fn close(self) -> &'static str {
         self.pick("󰅙", "esc")
     }

@@ -172,6 +172,8 @@ pub fn strip_ansi(input: &str) -> String {
 pub async fn git_summary(path: &str) -> Option<String> {
     let branch = tokio::process::Command::new("git")
         .args(["-C", path, "branch", "--show-current"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .ok()?;
@@ -184,6 +186,8 @@ pub async fn git_summary(path: &str) -> Option<String> {
     }
     let dirty = tokio::process::Command::new("git")
         .args(["-C", path, "status", "--porcelain"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .ok()

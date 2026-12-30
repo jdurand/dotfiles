@@ -5,6 +5,13 @@ released version from Conventional Commits on `main`. Headings look like
 `## [0.1.0](compare-url) (YYYY-MM-DD)` or `## 0.1.0 (YYYY-MM-DD)` for the
 first release.
 
+## [0.2.0](https://github.com/jdurand/dotfiles/compare/mux-v0.1.1...mux-v0.2.0) (2026-12-30)
+
+
+### Features
+
+* **mux:** check for and install updates from the picker ([#18](https://github.com/jdurand/dotfiles/issues/18)) ([910cd9e](https://github.com/jdurand/dotfiles/commit/910cd9e1bb8553fe94fdcdfcbe5b55063124f84f))
+
 ## [0.1.1](https://github.com/jdurand/dotfiles/compare/mux-v0.1.0...mux-v0.1.1) (2026-12-30)
 
 

@@ -211,21 +211,68 @@ jobs:
           if [ ! -s release-notes.md ]; then
             printf 'mux %s\n' "$VERSION" > release-notes.md
           fi
-      - name: Publish
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.verify.outputs.tag }}
-          target_commitish: ${{ needs.verify.outputs.sha }}
-          name: mux ${{ needs.verify.outputs.version }}
-          body_path: release-notes.md
-          prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
-          draft: true
-          files: |
-            mux-v*.tar.gz
-            SHA256SUMS
-          fail_on_unmatched_files: true
+      # Reuse the draft release-please already created. Creating a second
+      # release with target_commitish fails with 403 when main has moved and
+      # .github/workflows/ differs from the tagged commit, because that API
+      # call needs workflows:write, which GITHUB_TOKEN cannot have.
+      - name: Ensure draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          view_err="$(mktemp)"
+          if gh release view "$TAG" --json tagName >/dev/null 2>"$view_err"; then
+            printf 'reusing existing release %s\n' "$TAG"
+          elif grep -q 'release not found' "$view_err"; then
+            # Tag already exists. Omit --target so this does not retarget the
+            # release at a commit whose workflow files may differ from main.
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "$TOOL $VERSION" \
+              --notes-file release-notes.md
+          else
+            cat "$view_err" >&2
+            exit 1
+          fi
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("${TAG_PREFIX}${VERSION}-"*.tar.gz)
+          if [ "${#files[@]}" -ne 4 ]; then
+            printf 'expected 4 archives, found %s\n' "${#files[@]}" >&2
+            exit 1
+          fi
+          globbed=(mux-v*.tar.gz)
+          if [ "${#globbed[@]}" -eq 0 ]; then
+            printf 'no files matched mux-v*.tar.gz\n' >&2
+            exit 1
+          fi
+          if [ ! -f SHA256SUMS ]; then
+            printf 'SHA256SUMS is missing\n' >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
       - name: Publish release after assets
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
-        run: gh release edit "$TAG" --draft=false
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          prerelease=false
+          case "$VERSION" in
+            *-*) prerelease=true ;;
+          esac
+          gh release edit "$TAG" \
+            --title "$TOOL $VERSION" \
+            --notes-file release-notes.md \
+            --prerelease="$prerelease" \
+            --draft=false

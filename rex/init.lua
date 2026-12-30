@@ -41,10 +41,6 @@ local last_snapshot = nil
 local pick_result = nil
 local floating_tool_in_active_window
 
-local function json_escape(value)
-  return (value:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"))
-end
-
 local function rex_binary()
   local candidates = {
     "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
@@ -67,7 +63,7 @@ end
 local function local_rex(args)
   local argv = { rex_binary() }
   for i = 2, #args do argv[#argv + 1] = args[i] end
-  local result, err = rex.exec(argv, { timeout = 1, env = { REX_SERVER = false } })
+  local result, err = rex.exec(argv, { timeout = 2, env = { REX_SERVER = false } })
   if not result then
     rex.log("warn", "mux rex command failed to start: " .. tostring(err))
   end
@@ -113,7 +109,7 @@ local function session_manager_command(ctx)
     return { "mux-session-manager", "--no-popup" }
   end
   -- The picker runs on the session host, so the result file is written there.
-  -- rex.exec.session later reads it from that same host.
+  -- The detached watcher reads it from that same host after the picker exits.
   local made = rex.exec.session({ "mktemp", "/tmp/mux-rex-pick.XXXXXX" }, { timeout = 2 })
   if not (made and made.ok and made.output) then return { "mux-session-manager", "--no-popup" } end
   pick_result = made.output:match("(%S+)")
@@ -127,43 +123,6 @@ local function session_manager_command(ctx)
     "--rex-snapshot",
     snapshot,
   }
-end
-
-local function mac_app_client()
-  local listed = local_rex({ "rex", "client", "ls", "--all", "--json" })
-  if not (listed and listed.ok and listed.stdout) then return nil end
-  -- Prefer the local app client. REX_CLIENT is unset in real Rex sessions.
-  local decoded = rex.json.decode(listed.stdout)
-  if type(decoded) ~= "table" or type(decoded.clients) ~= "table" then return nil end
-  for _, client in ipairs(decoded.clients) do
-    if type(client) == "table" and type(client.info) == "table" and client.info.kind == "app" then
-      return client.client_id
-    end
-  end
-  return nil
-end
-
-local function apply_local_pick()
-  if not pick_result then return end
-  -- API calls from this action go to the focused session's server. When that
-  -- session is remote, the Mac switch has to be a local rex.exec instead.
-  local path = pick_result
-  local read = rex.exec.session({ "cat", path }, { timeout = 2 })
-  rex.exec.session({ "rm", "-f", path }, { timeout = 2 })
-  pick_result = nil
-  if not (read and read.ok and read.output) then return end
-  local decoded = rex.json.decode(read.output)
-  if type(decoded) ~= "table" then return end
-  local session_id = decoded.session_id
-  local action = decoded.action
-  if action ~= "local" or type(session_id) ~= "string" then return end
-  local payload = string.format('{"session_id":"%s"}', json_escape(session_id))
-  local client = mac_app_client()
-  if client then
-    local_rex({ "rex", "-C", client, "do", "session.select", "--args", payload })
-  else
-    local_rex({ "rex", "do", "session.select", "--args", payload })
-  end
 end
 
 local function focused_session_is_local(ctx, snapshot)
@@ -196,8 +155,8 @@ local function ssh_target(endpoint)
 end
 
 local function start_pick_watcher(remote_server)
-  -- Return from the action so the floating picker keeps receiving keys.
-  -- A detached Mac process waits for the result and performs a local switch.
+  -- Return from the action immediately. A detached Mac process waits for the
+  -- pick result and performs the local switch after the picker exits.
   if not pick_result then return end
   local script = os.tmpname()
   local file = io.open(script, "w")

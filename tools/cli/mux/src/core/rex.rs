@@ -1435,6 +1435,17 @@ impl SessionBackend for RexClient {
         Ok(path_from_inspect(&inspect))
     }
 
+    fn switch_needs_feedback(&self, session: &str) -> bool {
+        if session.contains(" (remote:") {
+            return true;
+        }
+        // A remote picker hands Mac rows back through the pick-result file.
+        // The local Mac picker keeps REX_SERVER set, so those switches stay instant.
+        self.snapshot.snapshot.is_some()
+            && std::env::var_os("REX_SERVER").is_none()
+            && self.snapshot_session_match(session).ok().flatten().is_some()
+    }
+
     async fn switch_session(&self, session: &str) -> Result<()> {
         if self.hand_off_local_selection(session).await? {
             return Ok(());

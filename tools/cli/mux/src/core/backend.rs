@@ -37,6 +37,11 @@ pub trait SessionBackend: Send + Sync {
     async fn has_session(&self, session: &str) -> bool;
     async fn get_session_path(&self, session: &str) -> Result<Option<String>>;
     async fn switch_session(&self, session: &str) -> Result<()>;
+    /// Remote switches and Mac handoff can take long enough that the picker
+    /// should stay up and show progress. Local switches stay immediate.
+    fn switch_needs_feedback(&self, _session: &str) -> bool {
+        false
+    }
     async fn new_session(&self, label: &str, path: Option<&str>) -> Result<()>;
     async fn kill_session(&self, session: &str) -> Result<()>;
     async fn rename_session(&self, session: &str, label: &str) -> Result<()>;

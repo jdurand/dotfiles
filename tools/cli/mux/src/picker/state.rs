@@ -34,7 +34,14 @@ pub struct PickerState {
     pub pending_name: Option<String>,
     pub spinner_frame: usize,
     pub update: UpdateUi,
+    pub switching: Option<Switching>,
     user_moved: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Switching {
+    pub name: String,
+    pub host: Option<String>,
 }
 
 impl PickerState {
@@ -53,12 +60,21 @@ impl PickerState {
             pending_name: None,
             spinner_frame: 0,
             update: UpdateUi::new(),
+            switching: None,
             user_moved: false,
         }
     }
 
     pub fn tick_spinner(&mut self) {
         self.spinner_frame = self.spinner_frame.wrapping_add(1);
+    }
+
+    pub fn switching_label(&self) -> Option<String> {
+        let switching = self.switching.as_ref()?;
+        Some(match switching.host.as_deref() {
+            Some(host) => format!("Switching to {} on {} …", switching.name, host),
+            None => format!("Switching to {} …", switching.name),
+        })
     }
 
     pub fn selected_item(&self) -> Option<&SessionItem> {

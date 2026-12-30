@@ -65,21 +65,28 @@ fn draw_query(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<
             Style::default().fg(ctx.theme.muted),
         ),
     ];
-    if state.loading {
+    if state.loading || state.switching.is_some() {
         title_spans.push(Span::styled(
             format!("{} ", ctx.icons.spinner(state.spinner_frame)),
             Style::default().fg(ctx.theme.secondary),
         ));
     }
-    let used: usize = title_spans.iter().map(|span| span.content.width()).sum();
-    let budget = (area.width as usize).saturating_sub(2).saturating_sub(used);
-    if let Some(banner) = state.update.banner_for_width(budget) {
+    if let Some(label) = state.switching_label() {
         title_spans.push(Span::styled(
-            format!("{banner} "),
-            Style::default()
-                .fg(ctx.theme.warning)
-                .add_modifier(Modifier::BOLD),
+            format!("{label} "),
+            Style::default().fg(ctx.theme.secondary),
         ));
+    } else {
+        let used: usize = title_spans.iter().map(|span| span.content.width()).sum();
+        let budget = (area.width as usize).saturating_sub(2).saturating_sub(used);
+        if let Some(banner) = state.update.banner_for_width(budget) {
+            title_spans.push(Span::styled(
+                format!("{banner} "),
+                Style::default()
+                    .fg(ctx.theme.warning)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     let title = Line::from(title_spans);
 
@@ -171,12 +178,17 @@ fn draw_list(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx<'
             .take(inner_height)
         {
             let item = &state.items[ranked.index];
+            let switching_here = state
+                .switching
+                .as_ref()
+                .is_some_and(|switching| switching.name == item.name);
             lines.push(session_line(
                 item,
-                visible_index == state.selected,
+                visible_index == state.selected || switching_here,
                 &ranked.indices,
                 inner_width,
                 ctx,
+                state.switching.is_some() && !switching_here,
             ));
         }
     }
@@ -195,6 +207,7 @@ fn session_line(
     indices: &[u32],
     width: usize,
     ctx: &DrawCtx<'_>,
+    dimmed: bool,
 ) -> Line<'static> {
     let bg = if selected {
         ctx.theme.highlight
@@ -202,12 +215,23 @@ fn session_line(
         ctx.theme.background
     };
     let icon = ctx.icons.session(item, ctx.backend);
-    let icon_color = session_color(item, ctx.theme);
+    let icon_color = if dimmed {
+        ctx.theme.muted
+    } else {
+        session_color(item, ctx.theme)
+    };
     let mut spans = vec![
         Span::styled(" ", Style::default().bg(bg)),
         Span::styled(format!("{icon} "), Style::default().fg(icon_color).bg(bg)),
     ];
-    spans.extend(highlighted_name(item, indices, selected, ctx, bg));
+    spans.extend(highlighted_name(
+        item,
+        indices,
+        selected && !dimmed,
+        dimmed,
+        ctx,
+        bg,
+    ));
     if !["recent", "active", "scratch"].contains(&item.plugin_name.as_str()) {
         spans.push(Span::styled(
             format!("  {}", item.plugin_name),
@@ -228,6 +252,7 @@ fn highlighted_name(
     item: &SessionItem,
     indices: &[u32],
     selected: bool,
+    dimmed: bool,
     ctx: &DrawCtx<'_>,
     bg: ratatui::style::Color,
 ) -> Vec<Span<'static>> {
@@ -236,6 +261,8 @@ fn highlighted_name(
             .fg(ctx.theme.foreground)
             .bg(bg)
             .add_modifier(Modifier::BOLD)
+    } else if dimmed {
+        Style::default().fg(ctx.theme.muted).bg(bg)
     } else {
         Style::default().fg(ctx.theme.foreground).bg(bg)
     };
@@ -389,8 +416,26 @@ fn draw_footer(frame: &mut Frame, area: Rect, state: &PickerState, ctx: &DrawCtx
     let mut spans = Vec::new();
     let spinner = ctx.icons.spinner(state.spinner_frame);
     let update_status = state.update.status_text(spinner);
-    let status = update_status.as_deref().or(state.status.as_deref());
-    if let Some(status) = status {
+    if state.switching.is_some() {
+        let help = chips.iter().find(|chip| chip.required);
+        let help_width = help.map(|chip| chip.text.width()).unwrap_or(0);
+        let hint = truncate_to_width("esc cancel", width.saturating_sub(help_width));
+        spans.push(Span::styled(
+            hint,
+            Style::default()
+                .fg(ctx.theme.muted)
+                .bg(ctx.theme.background),
+        ));
+        if let Some(help) = help {
+            spans.push(Span::styled(
+                help.text.clone(),
+                Style::default()
+                    .fg(ctx.theme.foreground)
+                    .bg(ctx.theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else if let Some(status) = update_status.as_deref().or(state.status.as_deref()) {
         let help = chips.iter().find(|chip| chip.required);
         let help_width = help.map(|chip| chip.text.width()).unwrap_or(0);
         let status_budget = width.saturating_sub(help_width);

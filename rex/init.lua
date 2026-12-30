@@ -70,10 +70,13 @@ local floating_tools = {
   },
 }
 
-local function floating_tool_in_active_window(ctx, label)
+local function session_view()
   local view, err = rex.session.view{}
   if err ~= nil then error(err, 0) end
+  return view
+end
 
+local function floating_tool_in_view(view, label)
   for _, window in ipairs(view.windows) do
     if window.window_id == view.active_window_id then
       for _, layer in ipairs(window.layers) do
@@ -87,30 +90,40 @@ local function floating_tool_in_active_window(ctx, label)
   end
 end
 
-local function active_tiled_block(ctx)
-  local view, err = rex.session.view{}
-  if err ~= nil then error(err, 0) end
-
+local function active_tiled_block(ctx, view)
   for _, window in ipairs(view.windows) do
     if window.window_id == view.active_window_id then
       for _, layer in ipairs(window.layers) do
         if layer.kind == "tiled" then
           for _, block in ipairs(layer.blocks) do
             if block.block_id == window.focused_block_id then
-              return block.block_id
+              return block
             end
           end
         end
       end
     end
   end
-
-  return ctx.block_id
+  return { block_id = ctx.block_id }
 end
 
-local function active_directory(ctx)
+local function directory_from_block(block)
+  if not block then return nil end
+  return block.cwd or block.pwd or block.working_directory
+end
+
+local function active_directory(ctx, view)
+  local block = active_tiled_block(ctx, view)
+  local known = directory_from_block(block)
+  if known then return known end
+
+  -- `rex.block.call` has no timeout. On a remote session the call is proxied
+  -- to the other server and can sit until the 30s action deadline, which
+  -- freezes the whole Rex app. Open the tool without a cwd instead.
+  if ctx.server ~= nil then return nil end
+
   local terminal = rex.block.call("com.superlogical.terminal", "process", {
-    block_id = active_tiled_block(ctx),
+    block_id = block.block_id,
   })
   if not terminal then return nil end
 
@@ -120,8 +133,8 @@ local function active_directory(ctx)
     or (terminal.child and terminal.child.cwd)
 end
 
-local function new_floating_tool(ctx, tool)
-  local options = { cwd = active_directory(ctx) }
+local function new_floating_tool(ctx, tool, view)
+  local options = { cwd = active_directory(ctx, view) }
   if tool.command then
     options.command = tool.command
   elseif tool.label == floating_tools.assistant.label then
@@ -148,9 +161,10 @@ rex.action{
     local tool = floating_tools[args.tool]
     if not tool then error("unknown floating tool", 0) end
 
-    local layer = floating_tool_in_active_window(ctx, tool.label)
+    local view = session_view()
+    local layer = floating_tool_in_view(view, tool.label)
     if not layer then
-      new_floating_tool(ctx, tool)
+      new_floating_tool(ctx, tool, view)
       return true
     end
 

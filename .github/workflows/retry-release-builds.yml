@@ -1,0 +1,24 @@
+# Re-run Release Please builds that GitHub cancelled while a hosted runner
+# never started. Real compile or test failures are left alone. The 2-hour
+# schedule plus a 55-minute cooldown keeps retries spaced out.
+name: Retry cancelled release builds
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: Retry runner-cancelled release builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retry eligible Release Please runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/retry_release_builds.py

@@ -96,12 +96,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            triple: aarch64-apple-darwin
-            target: aarch64-apple-darwin
-          - os: macos-15
-            triple: x86_64-apple-darwin
-            target: x86_64-apple-darwin
           - os: ubuntu-22.04
             triple: x86_64-unknown-linux-gnu
             target: x86_64-unknown-linux-gnu
@@ -136,9 +130,51 @@ jobs:
           path: mux-v*.tar.gz
           if-no-files-found: error
 
+  # One hosted Mac is enough for both Darwin triples. macos-latest tracks the
+  # current GitHub macOS image (Apple Silicon); x86_64-apple-darwin is a
+  # rustup cross target on that same runner.
+  build-macos:
+    name: Build apple-darwin
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add Darwin targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build and pack Darwin archives
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          ver="${{ needs.verify.outputs.version }}"
+          for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --manifest-path "$MANIFEST" --bins --target "$triple"
+            bin="tools/cli/mux/target/${triple}/release/${BINARY}"
+            test -f "$bin"
+            name="${TAG_PREFIX}${ver}-${triple}.tar.gz"
+            stage="$(mktemp -d)"
+            cp "$bin" "${stage}/${BINARY}"
+            tar -C "$stage" -czf "$name" "$BINARY"
+            echo "packed ${name}"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mux-aarch64-apple-darwin
+          path: mux-v*-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mux-x86_64-apple-darwin
+          path: mux-v*-x86_64-apple-darwin.tar.gz
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [verify, build]
+    needs: [verify, build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

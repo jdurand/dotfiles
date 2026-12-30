@@ -5,6 +5,13 @@ released version from Conventional Commits on `main`. Headings look like
 `## [0.1.0](compare-url) (YYYY-MM-DD)` or `## 0.1.0 (YYYY-MM-DD)` for the
 first release.
 
+## [0.1.1](https://github.com/jdurand/dotfiles/compare/mux-v0.1.0...mux-v0.1.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **rex:** stop floating picker open from freezing the app ([#16](https://github.com/jdurand/dotfiles/issues/16)) ([9531dd9](https://github.com/jdurand/dotfiles/commit/9531dd9cb35ffa74c930ec377ab68619e169770a))
+
 ## 0.1.0 (2026-12-29)
 
 

@@ -2,12 +2,13 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration as StdDuration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
@@ -18,6 +19,11 @@ use crate::core::tmuxinator_config::TmuxinatorProject;
 
 const REX_FALLBACK: &str =
     "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
+/// Local Rex RPCs should finish quickly; a hung CLI must not pin the picker.
+const LOCAL_COMMAND_TIMEOUT_MS: u64 = 2_000;
+/// Remote picker RPCs get a hard kill deadline even when `rex --timeout` is ignored.
+const REMOTE_HARD_TIMEOUT_MS: u64 = 500;
+const INSPECT_CACHE_TTL: StdDuration = StdDuration::from_millis(1500);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RemoteSessionCache {
@@ -79,6 +85,7 @@ pub struct RexClient {
     binary: String,
     remotes: Vec<RexRemote>,
     list_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    inspect_cache: tokio::sync::Mutex<HashMap<String, (std::time::Instant, Value)>>,
 }
 
 impl RexClient {
@@ -92,6 +99,7 @@ impl RexClient {
             binary,
             remotes: Vec::new(),
             list_cache: tokio::sync::Mutex::new(None),
+            inspect_cache: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 }
@@ -112,9 +120,14 @@ impl RexClient {
     }
 
     async fn output(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(&self.binary)
-            .args(args)
-            .output()
+        self.output_with_timeout(args, LOCAL_COMMAND_TIMEOUT_MS)
+            .await
+    }
+
+    async fn output_with_timeout(&self, args: &[&str], timeout_ms: u64) -> Result<String> {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(args);
+        let output = run_rex_command(cmd, timeout_ms)
             .await
             .with_context(|| format!("Failed to execute {}", self.binary))?;
         if !output.status.success() {
@@ -157,18 +170,16 @@ impl RexClient {
         timeout_ms: u64,
         args: &[&str],
     ) -> Result<String> {
-        let output = tokio::time::timeout(StdDuration::from_millis(timeout_ms), async {
-            Command::new(&self.binary)
-                .arg("--server")
-                .arg(server)
-                .arg("--timeout")
-                .arg(format!("{}ms", timeout_ms))
-                .args(args)
-                .output()
-                .await
-        })
-        .await
-        .context("Rex remote request timed out")??;
+        let budget = remote_budget(timeout_ms);
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("--server")
+            .arg(server)
+            .arg("--timeout")
+            .arg(format!("{}ms", budget))
+            .args(args);
+        let output = run_rex_command(cmd, budget)
+            .await
+            .context("Rex remote request timed out")?;
         if !output.status.success() {
             return Err(anyhow!(
                 "Rex remote command failed: {}",
@@ -191,18 +202,16 @@ impl RexClient {
     }
 
     async fn remote_sessions(binary: String, remote: RexRemote) -> Result<Vec<TmuxSession>> {
-        let output = tokio::time::timeout(StdDuration::from_millis(remote.timeout_ms), async {
-            Command::new(binary)
-                .arg("--server")
-                .arg(&remote.server)
-                .arg("--timeout")
-                .arg(format!("{}ms", remote.timeout_ms))
-                .args(["ls", "--json"])
-                .output()
-                .await
-        })
-        .await
-        .context("Rex remote request timed out")??;
+        let budget = remote_budget(remote.timeout_ms);
+        let mut cmd = Command::new(binary);
+        cmd.arg("--server")
+            .arg(&remote.server)
+            .arg("--timeout")
+            .arg(format!("{}ms", budget))
+            .args(["ls", "--json"]);
+        let output = run_rex_command(cmd, budget)
+            .await
+            .context("Rex remote request timed out")?;
         if !output.status.success() {
             return Err(anyhow!("Rex remote command failed"));
         }
@@ -222,7 +231,7 @@ impl RexClient {
                     last_attached: Utc::now() - Duration::seconds(index as i64),
                     windows: 0,
                     attached: false,
-                    current_path: None,
+                    current_path: path_from_json(item),
                 }
             })
             .collect())
@@ -346,17 +355,34 @@ impl RexClient {
     async fn inspect(&self, session: &str) -> Result<Value> {
         let id = self.resolve_id(session).await?;
         let (remote, _) = self.remote_target(session);
-        match remote {
+        let cache_key = match remote {
+            Some(remote) => format!("{}:{id}", remote.server),
+            None => id.clone(),
+        };
+        {
+            let cache = self.inspect_cache.lock().await;
+            if let Some((stored_at, value)) = cache.get(&cache_key) {
+                if stored_at.elapsed() < INSPECT_CACHE_TTL {
+                    return Ok(value.clone());
+                }
+            }
+        }
+        let inspect = match remote {
             Some(remote) => {
                 self.json_for_server(
                     &remote.server,
                     remote.timeout_ms,
                     &["session", "inspect", &id, "--json"],
                 )
-                .await
+                .await?
             }
-            None => self.json(&["session", "inspect", &id, "--json"]).await,
-        }
+            None => self.json(&["session", "inspect", &id, "--json"]).await?,
+        };
+        self.inspect_cache
+            .lock()
+            .await
+            .insert(cache_key, (std::time::Instant::now(), inspect.clone()));
+        Ok(inspect)
     }
 
     fn categorize(
@@ -376,24 +402,6 @@ impl RexClient {
             }
         }
         (active, scratch)
-    }
-
-    async fn focused_tiled_block(&self, inspect: &Value) -> Option<String> {
-        let active_window = inspect["active_window_id"].as_str()?;
-        let window = inspect["windows"]
-            .as_array()?
-            .iter()
-            .find(|w| w["window_id"].as_str() == Some(active_window))?;
-        let focused = window["focused_block_id"].as_str()?;
-        let tiled = window["layers"]
-            .as_array()?
-            .iter()
-            .find(|layer| layer["kind"].as_str() == Some("tiled"))?;
-        tiled["blocks"]
-            .as_array()?
-            .iter()
-            .any(|block| block["block_id"].as_str() == Some(focused))
-            .then(|| focused.to_string())
     }
 
     async fn select_client(&self, session_id: &str) -> Result<()> {
@@ -459,11 +467,12 @@ impl RexClient {
         let client_id = app["client_id"]
             .as_str()
             .ok_or_else(|| anyhow!("Rex remote app client has no ID"))?;
-        let output = Command::new(&self.binary)
-            .arg("--server")
+        let budget = remote_budget(remote.timeout_ms);
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("--server")
             .arg(&remote.server)
             .arg("--timeout")
-            .arg(format!("{}ms", remote.timeout_ms))
+            .arg(format!("{}ms", budget))
             .arg("--client")
             .arg(client_id)
             .args([
@@ -471,9 +480,8 @@ impl RexClient {
                 "session.select",
                 "--args",
                 &format!(r#"{{"session_id":"{}"}}"#, session_id),
-            ])
-            .output()
-            .await?;
+            ]);
+        let output = run_rex_command(cmd, budget).await?;
         if output.status.success() {
             Ok(())
         } else {
@@ -488,9 +496,10 @@ impl RexClient {
         let request = project.rex_request().to_string();
         let mut child = Command::new(&self.binary)
             .args(["api", "call", "session.create", "-"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()?;
         child
             .stdin
@@ -498,7 +507,20 @@ impl RexClient {
             .ok_or_else(|| anyhow!("could not open Rex request stdin"))?
             .write_all(request.as_bytes())
             .await?;
-        let output = child.wait_with_output().await?;
+        let output = match tokio::time::timeout(
+            StdDuration::from_millis(LOCAL_COMMAND_TIMEOUT_MS),
+            child.wait_with_output(),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(anyhow!(
+                    "rex command timed out after {}ms",
+                    LOCAL_COMMAND_TIMEOUT_MS
+                ));
+            }
+        };
         if !output.status.success() {
             return Err(anyhow!(
                 "Rex session.create failed: {}",
@@ -543,7 +565,7 @@ impl SessionBackend for RexClient {
                 last_attached: Utc::now() - Duration::seconds(index as i64),
                 windows: 0,
                 attached: false,
-                current_path: None,
+                current_path: path_from_json(item),
             });
         }
         let current = current_id.as_ref().and_then(|id| {
@@ -586,35 +608,12 @@ impl SessionBackend for RexClient {
     }
 
     async fn get_session_path(&self, session: &str) -> Result<Option<String>> {
+        // Never `block call pwd` from the picker. That RPC talks to a live
+        // terminal, is proxied over SSH for remote rows, and can stall the
+        // whole Rex app when the target block never answers. Worktree discovery
+        // calls this for every session at startup, including with preview off.
         let inspect = self.inspect(session).await?;
-        let Some(block) = self.focused_tiled_block(&inspect).await else {
-            return Ok(None);
-        };
-        let session_id = inspect["session_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Rex session has no ID"))?;
-        let (remote, _) = self.remote_target(session);
-        let output = match remote {
-            Some(remote) => {
-                self.json_for_server(
-                    &remote.server,
-                    remote.timeout_ms,
-                    &["-s", session_id, "block", "call", "-b", &block, "pwd", "{}"],
-                )
-                .await?
-            }
-            None => {
-                self.json(&["-s", session_id, "block", "call", "-b", &block, "pwd", "{}"])
-                    .await?
-            }
-        };
-        let pwd = output["pwd"].as_str().map(|value| {
-            value
-                .strip_prefix("file://")
-                .unwrap_or(value)
-                .replace("%20", " ")
-        });
-        Ok(pwd)
+        Ok(path_from_inspect(&inspect))
     }
 
     async fn switch_session(&self, session: &str) -> Result<()> {
@@ -744,6 +743,105 @@ impl SessionBackend for RexClient {
     }
 }
 
+fn remote_budget(timeout_ms: u64) -> u64 {
+    timeout_ms.clamp(1, REMOTE_HARD_TIMEOUT_MS)
+}
+
+fn configure_rex_command(cmd: &mut Command) {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+}
+
+async fn run_rex_command(mut cmd: Command, timeout_ms: u64) -> Result<std::process::Output> {
+    configure_rex_command(&mut cmd);
+    let mut child = cmd.spawn().context("Failed to execute rex")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("rex stdout was not piped"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("rex stderr was not piped"))?;
+    let collect = async {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let (_, _, status) = tokio::try_join!(
+            stdout.read_to_end(&mut stdout_buf),
+            stderr.read_to_end(&mut stderr_buf),
+            child.wait(),
+        )?;
+        Ok::<_, std::io::Error>(std::process::Output {
+            status,
+            stdout: stdout_buf,
+            stderr: stderr_buf,
+        })
+    };
+    match tokio::time::timeout(StdDuration::from_millis(timeout_ms), collect).await {
+        Ok(result) => result.context("Failed to execute rex"),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(anyhow!("rex command timed out after {timeout_ms}ms"))
+        }
+    }
+}
+
+fn decode_pwd(value: &str) -> String {
+    value
+        .strip_prefix("file://")
+        .unwrap_or(value)
+        .replace("%20", " ")
+}
+
+fn path_from_json(value: &Value) -> Option<String> {
+    for key in [
+        "cwd",
+        "pwd",
+        "working_directory",
+        "current_path",
+        "directory",
+    ] {
+        if let Some(path) = value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            return Some(decode_pwd(path));
+        }
+    }
+    None
+}
+
+fn path_from_inspect(inspect: &Value) -> Option<String> {
+    if let Some(path) = path_from_json(inspect) {
+        return Some(path);
+    }
+    let active_window = inspect["active_window_id"].as_str();
+    let windows = inspect["windows"].as_array()?;
+    let window = windows
+        .iter()
+        .find(|window| window["window_id"].as_str() == active_window)
+        .or_else(|| windows.first())?;
+    if let Some(path) = path_from_json(window) {
+        return Some(path);
+    }
+    let focused = window["focused_block_id"].as_str();
+    for layer in window["layers"].as_array().into_iter().flatten() {
+        for block in layer["blocks"].as_array().into_iter().flatten() {
+            if focused.is_some() && block["block_id"].as_str() != focused {
+                continue;
+            }
+            if let Some(path) = path_from_json(block) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 fn remote_host(name: &str) -> Option<&str> {
     name.rsplit_once(" (remote:")
         .and_then(|(_, host)| host.strip_suffix(')'))
@@ -847,5 +945,72 @@ mod tests {
             vec![("studio".into(), Some(Vec::new()))],
         );
         assert!(merged.is_empty());
+    }
+
+    #[test]
+    fn inspect_cwd_does_not_need_a_block_call() {
+        let inspect = serde_json::json!({
+            "session_id": "session:1",
+            "cwd": "file:///Users/jim/src/dotfiles"
+        });
+        assert_eq!(
+            path_from_inspect(&inspect).as_deref(),
+            Some("/Users/jim/src/dotfiles")
+        );
+    }
+
+    #[test]
+    fn remote_timeout_is_capped() {
+        assert_eq!(remote_budget(750), 500);
+        assert_eq!(remote_budget(200), 200);
+    }
+
+    fn process_is_running(pid: i32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let state = stat
+            .rsplit(')')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .next();
+        matches!(state, Some('R' | 'S' | 'D'))
+    }
+
+    #[tokio::test]
+    async fn hung_rex_child_is_killed_when_the_hard_timeout_fires() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang-rex");
+        let pid_file = dir.path().join("pid");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let cmd = Command::new(&script);
+        let started = std::time::Instant::now();
+        let err = run_rex_command(cmd, 200).await.unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < StdDuration::from_secs(2));
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::thread::sleep(StdDuration::from_millis(50));
+        assert!(
+            !process_is_running(pid),
+            "hung rex child {pid} was still running"
+        );
     }
 }

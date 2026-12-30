@@ -371,7 +371,11 @@ pub async fn run(
                     state.tick_spinner();
                     dirty = true;
                 }
-                if preview_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                let preview_visible = state.preview_enabled
+                    && terminal.size().map(|size| size.width >= 60).unwrap_or(false);
+                if preview_visible
+                    && preview_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                {
                     preview_deadline = None;
                     if let Some(name) = preview_target.clone() {
                         if let Some(cached) = cache.get(&name) {
@@ -654,13 +658,18 @@ fn spawn_preview(
                 .await
                 .unwrap_or_else(|_| format!("preview unavailable for {}", item.name))
         };
-        let path = backend
-            .get_session_path(&item.name)
-            .await
-            .ok()
-            .flatten()
-            .or_else(|| item.metadata.path.clone());
-        let git = if item.name.contains(" (remote:") {
+        let remote = item.name.contains(" (remote:");
+        let path = if remote {
+            item.metadata.path.clone()
+        } else {
+            backend
+                .get_session_path(&item.name)
+                .await
+                .ok()
+                .flatten()
+                .or_else(|| item.metadata.path.clone())
+        };
+        let git = if remote {
             None
         } else if let Some(path) = path.as_deref() {
             git_summary(path).await

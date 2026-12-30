@@ -22,7 +22,12 @@ impl WorktreePlugin {
     async fn get_current_repo_root(&self, context: &SessionContext) -> Result<Option<String>> {
         // Try to get current session directory first
         let current_dir = if let Some(current_session) = &context.current_session {
-            self.backend.get_session_path(current_session).await?
+            context
+                .all_tmux_sessions
+                .iter()
+                .find(|session| &session.name == current_session)
+                .and_then(|session| session.current_path.clone())
+                .or(self.backend.get_session_path(current_session).await?)
         } else {
             Some(std::env::current_dir()?.to_string_lossy().to_string())
         };
@@ -88,8 +93,19 @@ impl WorktreePlugin {
     }
 }
 
-async fn session_in_worktree(backend: &dyn SessionBackend, session_name: &str) -> Result<bool> {
-    if let Some(session_path) = backend.get_session_path(session_name).await? {
+async fn session_in_worktree(
+    backend: &dyn SessionBackend,
+    session_name: &str,
+    known_path: Option<&str>,
+) -> Result<bool> {
+    if session_name.contains(" (remote:") {
+        return Ok(false);
+    }
+    let session_path = match known_path {
+        Some(path) => Some(path.to_string()),
+        None => backend.get_session_path(session_name).await?,
+    };
+    if let Some(session_path) = session_path {
         let git_file = Path::new(&session_path).join(".git");
         if git_file.exists() {
             // Check if .git is a file (worktree) or directory (regular repo)
@@ -139,10 +155,18 @@ impl SessionPlugin for WorktreePlugin {
         let mut discovered_worktrees = Vec::new();
         let mut checks = tokio::task::JoinSet::new();
         for tmux_session in &context.all_tmux_sessions {
+            if tmux_session.name.contains(" (remote:") {
+                continue;
+            }
             let backend = self.backend.clone();
             let session = tmux_session.clone();
             checks.spawn(async move {
-                let in_worktree = session_in_worktree(backend.as_ref(), &session.name).await;
+                let in_worktree = session_in_worktree(
+                    backend.as_ref(),
+                    &session.name,
+                    session.current_path.as_deref(),
+                )
+                .await;
                 (session, in_worktree)
             });
         }

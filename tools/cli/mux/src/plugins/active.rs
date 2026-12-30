@@ -129,7 +129,7 @@ impl SessionPlugin for ActivePlugin {
         if is_active || is_current {
             // Additional check: if it's a worktree session, let the worktree plugin handle it
             // We can do a quick check by seeing if the session path has a .git file (worktree indicator)
-            if self.backend.has_session(session_name).await {
+            if !session_name.contains(" (remote:") && self.backend.has_session(session_name).await {
                 if let Ok(Some(path)) = self.backend.get_session_path(session_name).await {
                     let git_file = std::path::Path::new(&path).join(".git");
                     if git_file.is_file() {

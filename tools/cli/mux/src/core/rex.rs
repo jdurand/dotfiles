@@ -167,6 +167,7 @@ impl RexClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn with_binary(mut self, binary: impl Into<String>) -> Self {
         self.binary = binary.into();
         self

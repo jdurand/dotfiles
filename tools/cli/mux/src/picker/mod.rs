@@ -1271,6 +1271,7 @@ mod tests {
         tx: mpsc::UnboundedSender<PickerEvent>,
         _rx: mpsc::UnboundedReceiver<PickerEvent>,
         discovery: DiscoveryHandle,
+        update_task: Option<tokio::task::JoinHandle<()>>,
     }
 
     impl Harness {
@@ -1320,6 +1321,7 @@ mod tests {
                     generation: Arc::new(AtomicU64::new(0)),
                     task: None,
                 },
+                update_task: None,
             }
         }
 
@@ -1336,6 +1338,7 @@ mod tests {
                     preview_generations: &mut self.preview_generations,
                     tx: &self.tx,
                     discovery: &mut self.discovery,
+                    update_task: &mut self.update_task,
                 },
             )
             .await

@@ -1,0 +1,7 @@
+# Generated/local OmniWM runtime files
+*.d.luau
+shell/
+recipes.json
+*.backup
+*.tmp
+.DS_Store

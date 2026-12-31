@@ -1,0 +1,161 @@
+--!strict
+-- OmniWM OmniFlex script (custom keymaps, service mode, and name-based rules).
+-- Approve this script in OmniWM Settings if prompted on first launch.
+
+local TERMINAL_WORKSPACE = 4 -- displayName "T"
+local GEMINI_WORKSPACE = "6" -- displayName "G"
+
+-- Cmd+Backtick: switch to workspace T and open preferred terminal (Rex -> Ghostty -> Terminal)
+omniwm.keymap.set("Command+Grave", function()
+    omniwm.dispatch(omniwm.cmd.switchWorkspace(TERMINAL_WORKSPACE))
+    omniwm.launch({ "/bin/sh", "-c", '"$HOME/.dotfiles/bin/launch-terminal"' })
+end, { label = "Terminal workspace" })
+
+-- Column consume/expel (AeroSpace alt-cmd-h/l)
+omniwm.keymap.set("Option+Command+H", omniwm.cmd.consumeOrExpelWindowLeft(), {
+    label = "Consume or expel window left",
+})
+omniwm.keymap.set("Option+Command+L", omniwm.cmd.consumeOrExpelWindowRight(), {
+    label = "Consume or expel window right",
+})
+
+-- Cmd+Ctrl+H / Cmd+Ctrl+L: cycle non-empty workspaces on the focused monitor (wrap-around)
+local function cycleNonEmptyWorkspace(delta: number)
+    return function(ctx: ConfigContext)
+        local workspaces = ctx.workspaces
+        if not workspaces or #workspaces == 0 then
+            omniwm.dispatch(
+                if delta > 0
+                    then omniwm.cmd.switchWorkspace("next")
+                    else omniwm.cmd.switchWorkspace("prev")
+            )
+            return
+        end
+
+        local focusedMonitor: string? = nil
+        for _, ws in workspaces do
+            if ws.focused then
+                focusedMonitor = ws.monitor
+                break
+            end
+        end
+
+        local candidates: { ConfigWorkspaceRow } = {}
+        for _, ws in workspaces do
+            local sameMonitor = (focusedMonitor == nil) or (ws.monitor == focusedMonitor)
+            local hasWindows = ws.windowCounts ~= nil and ws.windowCounts.total > 0
+            if sameMonitor and (hasWindows or ws.focused) then
+                table.insert(candidates, ws)
+            end
+        end
+
+        if #candidates < 2 then
+            return
+        end
+
+        local currentIdx = 1
+        for i, ws in candidates do
+            if ws.focused then
+                currentIdx = i
+                break
+            end
+        end
+
+        local nextIdx = ((currentIdx - 1 + delta) % #candidates) + 1
+        omniwm.dispatch("workspace", "focus-name", candidates[nextIdx].name)
+    end
+end
+
+omniwm.keymap.set("Command+Control+H", cycleNonEmptyWorkspace(-1), {
+    reads = { "workspaces", "details" },
+    label = "Previous non-empty workspace",
+})
+omniwm.keymap.set("Command+Control+L", cycleNonEmptyWorkspace(1), {
+    reads = { "workspaces", "details" },
+    label = "Next non-empty workspace",
+})
+
+-- Move active workspace to next/previous monitor (AeroSpace cmd-shift-tab / f19 / cmd-ctrl-shift-j/k)
+local function moveWorkspaceToAdjacentMonitor(delta: number)
+    return function(ctx: ConfigContext)
+        local monitors = ctx.monitors
+        local workspace = ctx.workspace
+        if not monitors or #monitors < 2 or not workspace then
+            return
+        end
+
+        local currentIdx = 1
+        for i, mon in monitors do
+            if mon.current then
+                currentIdx = i
+                break
+            end
+        end
+
+        local current = monitors[currentIdx]
+        local targetIdx = ((currentIdx - 1 + delta) % #monitors) + 1
+        local target = monitors[targetIdx]
+
+        local direction: "left" | "right" | "up" | "down" = if delta > 0 then "right" else "left"
+        if current.frame and target.frame then
+            local curCx = current.frame.x + current.frame.width / 2
+            local curCy = current.frame.y + current.frame.height / 2
+            local tgtCx = target.frame.x + target.frame.width / 2
+            local tgtCy = target.frame.y + target.frame.height / 2
+            local dx = tgtCx - curCx
+            local dy = tgtCy - curCy
+            if math.abs(dx) >= math.abs(dy) then
+                direction = if dx >= 0 then "right" else "left"
+            else
+                -- AppKit NSScreen coordinates grow upward (+y = up)
+                direction = if dy >= 0 then "up" else "down"
+            end
+        end
+
+        omniwm.dispatch("workspace", "move-to-monitor", workspace, direction, { force = true })
+    end
+end
+
+omniwm.keymap.set("Command+Shift+Tab", moveWorkspaceToAdjacentMonitor(1), {
+    reads = { "monitors", "frames", "details" },
+    label = "Move workspace to next monitor",
+})
+omniwm.keymap.set("F19", moveWorkspaceToAdjacentMonitor(1), {
+    reads = { "monitors", "frames", "details" },
+    label = "Move workspace to next monitor",
+})
+omniwm.keymap.set("Command+Control+Shift+J", moveWorkspaceToAdjacentMonitor(1), {
+    reads = { "monitors", "frames", "details" },
+    label = "Move workspace to next monitor",
+})
+omniwm.keymap.set("Command+Control+Shift+K", moveWorkspaceToAdjacentMonitor(-1), {
+    reads = { "monitors", "frames", "details" },
+    label = "Move workspace to previous monitor",
+})
+
+-- Name-based floating rules (bundleId is optional in omniwm.rule)
+for _, name in {
+    "VLC",
+    "IINA",
+    "mpv",
+    "Infuse",
+    "Elmedia",
+    "Movist",
+    "Password",
+    "password",
+    "Keychain",
+    "keychain",
+} do
+    omniwm.rule({
+        appNameSubstring = name,
+        layout = "float",
+    })
+end
+
+-- Gemini apps -> Workspace 6 (G)
+omniwm.rule({
+    appNameSubstring = "Gemini",
+    layout = "tile",
+    assignToWorkspace = GEMINI_WORKSPACE,
+    assignToWorkspaceForAllWindows = true,
+})

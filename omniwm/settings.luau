@@ -291,8 +291,8 @@ local settings: OmniWMSettings = {
         { bundleId = "us.zoom.xos", titleSubstring = "Zoom Meeting", layout = "float" },
 
         -- Workspace 1 (1) - Editors, Gmail & Calendar
-        { bundleId = "com.microsoft.VSCode", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true },
-        { bundleId = "com.exafunction.windsurf", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true },
+        { bundleId = "com.microsoft.VSCode", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true, passThrough = { "Command+G" } },
+        { bundleId = "com.exafunction.windsurf", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true, passThrough = { "Command+G" } },
         { bundleId = "com.google.Chrome.app.mdpkiolbdkhdjpekfbkbmhigcaggjagi", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true },
         { bundleId = "com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true }, -- Gmail
         { bundleId = "com.google.Chrome.app.kjbdgfilnfhdoflbpgamdcdgpehopbep", layout = "tile", assignToWorkspace = "1", assignToWorkspaceForAllWindows = true }, -- Google Calendar
@@ -304,7 +304,7 @@ local settings: OmniWMSettings = {
         { bundleId = "net.whatsapp.WhatsApp", layout = "tile", assignToWorkspace = "2", assignToWorkspaceForAllWindows = true },
 
         -- Workspace 3 (3) - General browsing & work
-        { bundleId = "com.google.Chrome", layout = "tile", assignToWorkspace = "3", assignToWorkspaceForAllWindows = true, minWidth = 500, minHeight = 375 },
+        { bundleId = "com.google.Chrome", layout = "tile", assignToWorkspace = "3", assignToWorkspaceForAllWindows = true, minWidth = 500, minHeight = 375, passThrough = { "Command+G" } },
         { bundleId = "io.island.Island", layout = "tile", assignToWorkspace = "3", assignToWorkspaceForAllWindows = true },
 
         -- Workspace 4 (T) - Terminal
@@ -312,7 +312,7 @@ local settings: OmniWMSettings = {
         { bundleId = "com.superlogical.rex", layout = "tile", assignToWorkspace = "4", assignToWorkspaceForAllWindows = true },
 
         -- Workspace 5 (E) - Browsers & email
-        { bundleId = "app.zen-browser.zen", layout = "tile", assignToWorkspace = "5", assignToWorkspaceForAllWindows = true, minWidth = 500, minHeight = 495 },
+        { bundleId = "app.zen-browser.zen", layout = "tile", assignToWorkspace = "5", assignToWorkspaceForAllWindows = true, minWidth = 500, minHeight = 495, passThrough = { "Command+G" } },
         { bundleId = "com.apple.mail", layout = "tile", assignToWorkspace = "5", assignToWorkspaceForAllWindows = true },
 
         -- Workspace 6 (G) - AI assistants
@@ -327,7 +327,7 @@ local settings: OmniWMSettings = {
 
         -- Workspace 9 (R) - Reading & notes
         { bundleId = "io.readwise.read", layout = "tile", assignToWorkspace = "9", assignToWorkspaceForAllWindows = true },
-        { bundleId = "md.obsidian", layout = "tile", assignToWorkspace = "9", assignToWorkspaceForAllWindows = true },
+        { bundleId = "md.obsidian", layout = "tile", assignToWorkspace = "9", assignToWorkspaceForAllWindows = true, passThrough = { "Command+E" } },
 
         -- OmniWM built-in minimum-size defaults for common apps
         { bundleId = "com.openai.codex", minWidth = 800, minHeight = 600 },

@@ -353,6 +353,8 @@ local settings: OmniWMSettings = {
         fingerCount = 4,
         workspaceSwipeFingerCount = 3,
         workspaceSwipeEnabled = true,
+        mouseMoveModifier = "controlCommand",
+        mouseResizeModifier = "controlOptionCommand",
     },
     commandPalette = {
         unifiedSearch = true,

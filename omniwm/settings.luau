@@ -51,10 +51,11 @@ local settings: OmniWMSettings = {
     },
 
     focus = {
-        followsMouse = false,
+        followsMouse = true,
         followsWindowToMonitor = true,
         crossesMonitorAtEdge = true,
         moveCrossesMonitorAtEdge = true,
+        moveMouseToFocusedWindow = true,
     },
 
     borders = {
@@ -66,6 +67,9 @@ local settings: OmniWMSettings = {
             blue = 1.0,
             alpha = 0.67,
         },
+        inactiveWindowDimming = {
+            enabled = false,
+        },
     },
 
     workspaceBar = {
@@ -76,6 +80,9 @@ local settings: OmniWMSettings = {
         showFloatingWindows = true,
         deduplicateAppIcons = true,
         hideInNativeFullscreen = true,
+        iconOverrides = {
+            ["com.superlogical.rex"] = "bundle-resource:ShellAppIcon",
+        },
     },
 
     windowSwitcher = {
@@ -120,7 +127,7 @@ local settings: OmniWMSettings = {
             id = "248AA883-2261-4D45-943C-79C0E46A232B",
             name = "4",
             displayName = "T",
-            layoutType = "default",
+            layoutType = "dwindle",
             monitorAssignment = { type = "main" },
         },
         {
@@ -181,13 +188,13 @@ local settings: OmniWMSettings = {
         { id = "moveWindowDown", binding = "Option+Command+J" },
         { id = "moveWindowUp", binding = "Option+Command+K" },
 
-        -- Resizing (AeroSpace alt-cmd-shift-hjkl and cmd-shift--/=)
-        { id = "resizeContainerPrimarySpan.shrink", binding = "Option+Command+Shift+H" },
+        -- Resizing (directional Ctrl+Cmd+Opt+HJKL and Cmd+Shift+-/= handled layout-aware in init.luau)
+        { id = "resizeContainerPrimarySpan.shrink", binding = "Unassigned" },
         { id = "cycleSizeBackward", binding = "Option+Command+Shift+J" },
         { id = "cycleSizeForward", binding = "Option+Command+Shift+K" },
-        { id = "resizeContainerPrimarySpan.grow", binding = "Option+Command+Shift+L" },
-        { id = "resizeFocusedWindow.shrink", binding = "Command+Shift+Minus" },
-        { id = "resizeFocusedWindow.grow", binding = "Command+Shift+Equal" },
+        { id = "resizeContainerPrimarySpan.grow", binding = "Unassigned" },
+        { id = "resizeFocusedWindow.shrink", binding = "Unassigned" },
+        { id = "resizeFocusedWindow.grow", binding = "Unassigned" },
 
         -- Layout management
         { id = "toggleFocusedWindowFloating", binding = "Command+Comma" },
@@ -330,6 +337,24 @@ local settings: OmniWMSettings = {
         { bundleId = "com.spotify.client", minWidth = 800, minHeight = 600 },
         { bundleId = "com.hnc.Discord", minWidth = 800, minHeight = 500 },
         { bundleId = "com.microsoft.Outlook", minWidth = 930, minHeight = 650 },
+    },
+    appTheming = {
+        terminalColors = "palette",
+    },
+    island = {
+        enabled = false,
+    },
+    gestures = {
+        overviewGestureEnabled = true,
+        windowMoveFingerCount = 3,
+        overviewGestureFingerCount = 4,
+        windowMoveEnabled = false,
+        fingerCount = 4,
+        workspaceSwipeFingerCount = 3,
+        workspaceSwipeEnabled = true,
+    },
+    commandPalette = {
+        unifiedSearch = true,
     },
 }
 

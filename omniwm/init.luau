@@ -133,6 +133,61 @@ omniwm.keymap.set("Command+Control+Shift+K", moveWorkspaceToAdjacentMonitor(-1),
     label = "Move workspace to previous monitor",
 })
 
+-- Layout-aware directional resizing (works in both Niri and Dwindle)
+local function resizeDirectionally(direction: "left" | "down" | "up" | "right")
+    return function(ctx: ConfigContext)
+        if ctx.layout == "dwindle" then
+            omniwm.dispatch(omniwm.cmd.resizeDirection(direction))
+        elseif direction == "left" then
+            omniwm.dispatch(omniwm.cmd.setContainerPrimarySpan("-10%"))
+        elseif direction == "right" then
+            omniwm.dispatch(omniwm.cmd.setContainerPrimarySpan("+10%"))
+        elseif direction == "down" then
+            omniwm.dispatch(omniwm.cmd.setWindowSecondarySpan("+10%"))
+        else
+            omniwm.dispatch(omniwm.cmd.setWindowSecondarySpan("-10%"))
+        end
+    end
+end
+
+omniwm.keymap.set("Command+Control+Option+H", resizeDirectionally("left"), {
+    repeatWhileHeld = true,
+    label = "Resize window left",
+})
+omniwm.keymap.set("Command+Control+Option+J", resizeDirectionally("down"), {
+    repeatWhileHeld = true,
+    label = "Resize window down",
+})
+omniwm.keymap.set("Command+Control+Option+K", resizeDirectionally("up"), {
+    repeatWhileHeld = true,
+    label = "Resize window up",
+})
+omniwm.keymap.set("Command+Control+Option+L", resizeDirectionally("right"), {
+    repeatWhileHeld = true,
+    label = "Resize window right",
+})
+
+local function resizeSmart(operation: "shrink" | "grow")
+    return function(ctx: ConfigContext)
+        if ctx.layout == "dwindle" then
+            omniwm.dispatch(omniwm.cmd.resizeFocused(operation))
+        elseif operation == "shrink" then
+            omniwm.dispatch(omniwm.cmd.setContainerPrimarySpan("-10%"))
+        else
+            omniwm.dispatch(omniwm.cmd.setContainerPrimarySpan("+10%"))
+        end
+    end
+end
+
+omniwm.keymap.set("Command+Shift+Minus", resizeSmart("shrink"), {
+    repeatWhileHeld = true,
+    label = "Shrink focused window",
+})
+omniwm.keymap.set("Command+Shift+Equal", resizeSmart("grow"), {
+    repeatWhileHeld = true,
+    label = "Grow focused window",
+})
+
 -- Name-based floating rules (bundleId is optional in omniwm.rule)
 for _, name in {
     "VLC",

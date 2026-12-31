@@ -207,6 +207,13 @@ mkdir -p "$HOME/.cursor/commands"
 create_symlink "$HOME/.dotfiles/cursor/commands/assistant.md" \
   "$HOME/.cursor/commands/assistant.md"
 
+# macOS-only configs
+if [[ "$OSTYPE" == "darwin"* ]]; then
+  if [ -d "$HOME/.dotfiles/omniwm" ]; then
+    create_symlink "$HOME/.dotfiles/omniwm" "$HOME/.config/omniwm"
+  fi
+fi
+
 # Create a symbolic links for Linux
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
   create_symlink "$HOME/.dotfiles/imwheel/imwheelrc" "$HOME/.imwheelrc"

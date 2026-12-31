@@ -232,7 +232,10 @@ local settings: OmniWMSettings = {
         -- OmniWM overview, command palette & workspace bar
         { id = "toggleOverview", binding = "Command+Control+O" },
         { id = "openCommandPalette", binding = "Command+Control+P" },
+        { id = "openCommandPalette.windows", binding = "Command+Control+W" },
         { id = "toggleWorkspaceBarVisibility", binding = "Command+Control+B" },
+        { id = "setWindowMark", binding = "Command+Control+Shift+M" },
+        { id = "removeWindowMark", binding = "Command+Control+Option+M" },
 
         -- Unassign all remaining default Option/Control bindings to avoid conflicts
         { id = "switchWorkspace.previous", binding = "Unassigned" }, -- non-empty cycle in init.luau

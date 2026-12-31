@@ -188,6 +188,77 @@ omniwm.keymap.set("Command+Shift+Equal", resizeSmart("grow"), {
     label = "Grow focused window",
 })
 
+-- Vim-style window marks (one-shot modes, left-hand keys qwer/asdf/zxcv)
+--   Cmd+Ctrl+M       + <key> : set mark on focused window
+--   Cmd+Ctrl+'       + <key> : focus marked window
+--   Cmd+Ctrl+Shift+' + <key> : summon marked window to the right of focused column
+local markSetMode = omniwm.keymap.mode("markset", { oneShot = true })
+local markFocusMode = omniwm.keymap.mode("markfocus", { oneShot = true })
+local markSummonMode = omniwm.keymap.mode("marksummon", { oneShot = true })
+
+omniwm.keymap.set("Command+Control+M", markSetMode, { label = "Set window mark" })
+omniwm.keymap.set("Command+Control+Quote", markFocusMode, { label = "Focus window mark" })
+omniwm.keymap.set("Command+Control+Shift+Quote", markSummonMode, { label = "Summon window mark" })
+
+local function findMark(marks: { read [number]: ConfigMarkRow }?, name: string): ConfigMarkRow?
+    if not marks then
+        return nil
+    end
+    for _, mark in marks do
+        if mark.name == name then
+            return mark
+        end
+    end
+    return nil
+end
+
+local MARK_KEYS = { "Q", "W", "E", "R", "A", "S", "D", "F", "Z", "X", "C", "V" }
+
+for _, key in MARK_KEYS do
+    local markName = string.lower(key)
+    omniwm.keymap.set(key, function()
+        local ok, err = pcall(function()
+            omniwm.dispatch("mark", "set", markName)
+        end)
+        if ok then
+            omniwm.notify("Mark '" .. markName .. "' set")
+        else
+            omniwm.notify("Could not set mark '" .. markName .. "': " .. tostring(err))
+        end
+    end, { mode = "markset", label = markName })
+    omniwm.keymap.set(key, function(ctx: ConfigContext)
+        local mark = findMark(ctx.marks, markName)
+        if not mark then
+            omniwm.notify("No mark '" .. markName .. "'")
+            return
+        end
+        if mark.id == ctx.windowId then
+            return
+        end
+        pcall(function()
+            omniwm.dispatch("mark", "focus", markName)
+        end)
+    end, { mode = "markfocus", reads = { "marks" }, label = markName })
+    omniwm.keymap.set(key, function(ctx: ConfigContext)
+        local mark = findMark(ctx.marks, markName)
+        if not mark then
+            omniwm.notify("No mark '" .. markName .. "'")
+            return
+        end
+        if mark.id == ctx.windowId then
+            return
+        end
+        local ok = pcall(function()
+            omniwm.dispatch("mark", "summon", markName)
+        end)
+        if not ok then
+            pcall(function()
+                omniwm.dispatch("mark", "focus", markName)
+            end)
+        end
+    end, { mode = "marksummon", reads = { "marks" }, label = markName })
+end
+
 -- Name-based floating rules (bundleId is optional in omniwm.rule)
 for _, name in {
     "VLC",

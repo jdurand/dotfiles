@@ -229,9 +229,10 @@ local settings: OmniWMSettings = {
         { id = "focusMonitorNext", binding = "Command+Control+J" },
         { id = "focusMonitorPrevious", binding = "Command+Control+K" },
 
-        -- OmniWM overview & command palette
+        -- OmniWM overview, command palette & workspace bar
         { id = "toggleOverview", binding = "Command+Control+O" },
         { id = "openCommandPalette", binding = "Command+Control+P" },
+        { id = "toggleWorkspaceBarVisibility", binding = "Command+Control+B" },
 
         -- Unassign all remaining default Option/Control bindings to avoid conflicts
         { id = "switchWorkspace.previous", binding = "Unassigned" }, -- non-empty cycle in init.luau

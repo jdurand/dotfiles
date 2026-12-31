@@ -189,7 +189,15 @@ rex.action{
 }
 
 local pane_directions = { left = true, right = true, up = true, down = true }
-local passthrough_programs = { nvim = true, vim = true, view = true, lazygit = true }
+local passthrough_programs = {
+  nvim = true,
+  vim = true,
+  view = true,
+  lazygit = true,
+  mux = true,
+  ["mux-session-manager"] = true,
+  ["tmux-session-manager"] = true,
+}
 local nvim_resize_sequences = {
   left = "\27h",
   down = "\27j",
@@ -291,6 +299,25 @@ rex.action{
   end,
 }
 
+local function is_single_pane_floating_block(block_id)
+  if not block_id then return false end
+  local view, err = rex.session.view{}
+  if err ~= nil or type(view) ~= "table" or type(view.windows) ~= "table" then return false end
+  for _, window in ipairs(view.windows) do
+    for _, layer in ipairs(window.layers or {}) do
+      if layer.kind ~= "tiled" then
+        local blocks = layer.blocks or {}
+        for _, block in ipairs(blocks) do
+          if block.block_id == block_id then
+            return #blocks <= 1
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 local function should_pass_through(ctx)
   local process = rex.block.call("com.superlogical.terminal", "process", {
     block_id = ctx.block_id,
@@ -301,7 +328,9 @@ end
 
 local function focus_pane_or_pass_through(direction)
   return function(ctx)
-    if should_pass_through(ctx) then return false end
+    if is_single_pane_floating_block(ctx.block_id) or should_pass_through(ctx) then
+      return false
+    end
 
     local _, err = rex.session.focus_direction{ direction = direction, wrap = false }
     if err ~= nil then error(err, 0) end

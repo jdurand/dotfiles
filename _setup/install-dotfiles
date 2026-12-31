@@ -268,7 +268,8 @@ info "$(command -v mux-session-manager >/dev/null 2>&1 && echo 'Updating' || ech
 mux_installer="$(mktemp)"
 if curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh -o "$mux_installer" \
   && PREFIX="$HOME/.local/bin" sh "$mux_installer"; then
-  :
+  "$HOME/.local/bin/mux-session-manager" setup rex --module-only --no-reload || true
+  "$HOME/.local/bin/mux-session-manager" setup tmux --floating-pane --module-only --no-reload || true
 else
   warn "Could not install mux from jdurand/tools. Install it later with:"
   warn "  curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh | PREFIX=\"\$HOME/.local/bin\" sh"

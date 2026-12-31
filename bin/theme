@@ -215,6 +215,19 @@ update_rex() {
     "name=$rex_theme" >/dev/null
 }
 
+update_omniwm() {
+  command -v omniwmctl >/dev/null 2>&1 || return 1
+  [ -r "$themes_dir/$theme/omniwm" ] || return 1
+  IFS= read -r omniwm_theme < "$themes_dir/$theme/omniwm" || return 1
+  [ -n "$omniwm_theme" ] || return 1
+
+  omniwm_out=$(omniwmctl shell theme "$omniwm_theme" 2>&1) && return 0
+  case "$omniwm_out" in
+    *no_change*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 case "${1:-}" in
   '')
     if ! command -v fzf >/dev/null 2>&1; then
@@ -334,5 +347,12 @@ if [ -n "${REX_BLOCK:-}" ]; then
   fi
 fi
 
-printf 'Theme set to %s. %s %s %s%s\n' \
-  "$theme" "$neovim_status" "$ghostty_status" "$opencode_status" "$rex_status"
+omniwm_status=
+if command -v omniwmctl >/dev/null 2>&1; then
+  if update_omniwm; then
+    omniwm_status=" OmniWM switched to $omniwm_theme."
+  fi
+fi
+
+printf 'Theme set to %s. %s %s %s%s%s\n' \
+  "$theme" "$neovim_status" "$ghostty_status" "$opencode_status" "$rex_status" "$omniwm_status"

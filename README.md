@@ -80,7 +80,9 @@ updates foreground tmux panes through its command palette. Rex maps Electric
 Neon to Neon Arcade, Place in Space to Abyssal Trench, The Matrix to Phosphor
 Archive, and Spong Bob to Saffron Nightfall. Rex needs Remote Control enabled;
 set `REX_CLIENT` to a client ID or label if several apps are connected to the
-session. New shells pick up the fzf colors. `matrix-nap` defaults to each
+session. When `omniwmctl` is available, OmniWM's bar theme switches as well
+(Electric Neon → `dracula`, Place in Space → `tokyo-night`, The Matrix →
+`everforest`, Spong Bob → `gruvbox`). New shells pick up the fzf colors. `matrix-nap` defaults to each
 palette's closest named `cmatrix` color. Tmux and Neovim continue to use the
 high-contrast Matrix palette over SSH regardless of the selected local palette.
 

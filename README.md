@@ -20,6 +20,18 @@ mux update
 
 `PREFIX` overrides `~/.local/bin`. The installer also provides `mux-session-manager` and the `tmux-session-manager` compatibility command. See the [mux README](https://github.com/jdurand/tools/blob/main/cli/mux/README.md).
 
+## Redpill keep-awake screensaver
+
+`redpill` (replacing the `matrix-nap` and `powernap` bash scripts) lives in [jdurand/tools](https://github.com/jdurand/tools).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/redpill/install-release.sh | sh
+redpill update --check
+redpill update
+```
+
+`PREFIX` overrides `~/.local/bin`. The installer also provides `matrix-nap` and `powernap` compatibility commands. See the [redpill README](https://github.com/jdurand/tools/blob/main/cli/redpill/README.md).
+
 ## Setup
 
 To streamline the installation process, run the `./setup` script. This script will:
@@ -27,10 +39,10 @@ To streamline the installation process, run the `./setup` script. This script wi
 - Optionally install SketchyBar along with its dependencies
 - Create or correct configuration symlinks, backing up conflicting local configs
 
-On Arch Linux, the script installs `rust`, `fish`, `fisher`, and `cmatrix` with Pacman,
+On Arch Linux, the script installs `rust`, `fish`, and `fisher` with Pacman,
 and `kanata` and `tmuxinator` from the AUR.
-The mux session manager is installed into `~/.local/bin` from the latest GitHub
-Release on [jdurand/tools](https://github.com/jdurand/tools). Upgrade later with `mux update`.
+`mux` and `redpill` are installed into `~/.local/bin` from the latest GitHub
+Releases on [jdurand/tools](https://github.com/jdurand/tools). Upgrade later with `mux update` and `redpill update`.
 On Omarchy, it links the tracked Hyprland files plus Omarchy hooks, extensions,
 and branding files while leaving theme-managed directories local.
 It also configures the Apple MTP keyboard with `kanata` to send Escape
@@ -82,8 +94,8 @@ Archive, and Spong Bob to Saffron Nightfall. Rex needs Remote Control enabled;
 set `REX_CLIENT` to a client ID or label if several apps are connected to the
 session. When `omniwmctl` is available, OmniWM's bar theme switches as well
 (Electric Neon → `dracula`, Place in Space → `tokyo-night`, The Matrix →
-`everforest`, Spong Bob → `gruvbox`). New shells pick up the fzf colors. `matrix-nap` defaults to each
-palette's closest named `cmatrix` color. Tmux and Neovim continue to use the
+`everforest`, Spong Bob → `gruvbox`). New shells pick up the fzf colors. `redpill` defaults to each
+palette's closest named color. Tmux and Neovim continue to use the
 high-contrast Matrix palette over SSH regardless of the selected local palette.
 
 ### Optional Features

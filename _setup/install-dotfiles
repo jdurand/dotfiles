@@ -71,7 +71,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     install_package_if_needed "${package}"
   done
 elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
-  install_pacman_packages rust fish fisher cmatrix
+  install_pacman_packages rust fish fisher
 
   if command -v yay &>/dev/null; then
     yay -S --needed --noconfirm kanata tmuxinator
@@ -282,6 +282,18 @@ else
   warn "  curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/mux/install-release.sh | PREFIX=\"\$HOME/.local/bin\" sh"
 fi
 rm -f "$mux_installer"
+
+# redpill (matrix-nap and powernap aliases) into ~/.local/bin from the latest
+# GitHub Release on jdurand/tools. A failure (for example when offline) only
+# warns, so the rest of the setup still runs.
+info "$(command -v redpill >/dev/null 2>&1 && echo 'Updating' || echo 'Installing') redpill..."
+redpill_installer="$(mktemp)"
+if ! { curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/redpill/install-release.sh -o "$redpill_installer" \
+  && PREFIX="$HOME/.local/bin" sh "$redpill_installer"; }; then
+  warn "Could not install redpill from jdurand/tools. Install it later with:"
+  warn "  curl -fsSL https://raw.githubusercontent.com/jdurand/tools/main/cli/redpill/install-release.sh | PREFIX=\"\$HOME/.local/bin\" sh"
+fi
+rm -f "$redpill_installer"
 
 # Check for +sketchybar option
 if [[ "$1" == "+aerospace" ]]; then
